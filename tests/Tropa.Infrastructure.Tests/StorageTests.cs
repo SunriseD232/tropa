@@ -73,6 +73,32 @@ public sealed class StorageTests : IDisposable
         Assert.Empty(loaded.State.Settings.Routing.CustomLists);
     }
 
+    /// <summary>ADR-073: FakeIP, включённый по старому умолчанию, выключается один раз; включённый потом — остаётся.</summary>
+    [Fact]
+    public void Fakeip_from_older_version_is_turned_off_once()
+    {
+        var store = new StateStore(_dir.FullName);
+        var state = SampleState();
+        store.Save(state with { Settings = state.Settings with { Dns = state.Settings.Dns with { Fakeip = true } } }, store.Load().Secrets, Now);
+        var text = File.ReadAllText(store.SettingsPath);
+        var cut = System.Text.RegularExpressions.Regex.Replace(text, @",\s*""fakeipDefaultRev""\s*:\s*\d+", "");
+        Assert.NotEqual(text, cut);
+        Assert.Contains("\"fakeip\": true", cut, StringComparison.Ordinal);
+        File.WriteAllText(store.SettingsPath, cut);
+
+        var migrated = new StateStore(_dir.FullName).Load().State;
+        Assert.False(migrated.Settings.Dns.Fakeip);
+        Assert.Equal(DnsSettings.CurrentFakeipDefaultRev, migrated.Settings.Dns.FakeipDefaultRev);
+
+        // Пользователь включил FakeIP сам — следующая загрузка его не трогает.
+        var mine = migrated with { Settings = migrated.Settings with { Dns = migrated.Settings.Dns with { Fakeip = true } } };
+        store.Save(mine, store.Load().Secrets, Now);
+        Assert.True(new StateStore(_dir.FullName).Load().State.Settings.Dns.Fakeip);
+    }
+
+    [Fact]
+    public void New_settings_have_fakeip_off() => Assert.False(new AppSettings().Dns.Fakeip);
+
     [Fact]
     public void Window_layout_survives_save_and_is_tropa_in_older_settings()
     {

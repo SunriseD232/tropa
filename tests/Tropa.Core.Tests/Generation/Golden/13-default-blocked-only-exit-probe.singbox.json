@@ -15,12 +15,6 @@
         "type": "udp",
         "tag": "local",
         "server": "77.88.8.8"
-      },
-      {
-        "type": "fakeip",
-        "tag": "fake",
-        "inet4_range": "198.18.0.0/15",
-        "inet6_range": "fc00::/18"
       }
     ],
     "rules": [
@@ -67,13 +61,6 @@
           "xn--p1ai"
         ],
         "server": "local"
-      },
-      {
-        "query_type": [
-          "A",
-          "AAAA"
-        ],
-        "server": "fake"
       }
     ],
     "final": "remote",
@@ -326,10 +313,6 @@
     "clash_api": {
       "external_controller": "127.0.0.1:19090",
       "secret": "test-secret"
-    },
-    "cache_file": {
-      "enabled": true,
-      "store_fakeip": true
     }
   }
 }

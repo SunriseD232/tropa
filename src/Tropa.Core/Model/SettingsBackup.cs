@@ -72,7 +72,7 @@ public static class SettingsBackup
         if (file.Schema > AppSettings.CurrentSchema)
             throw new InvalidDataException("Файл сделан более новой версией Тропы. Обновите Тропу.");
 
-        var s = file.Settings;
+        var s = SettingsMigrations.Apply(file.Settings);
         var warnings = new List<string>();
         T Check<T>(T value, T fallback, string? error, string what)
         {

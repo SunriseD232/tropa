@@ -15,7 +15,7 @@ public sealed record AdapterInfo(string Name, string Description, bool IsUp, IRe
 {
     /// <summary>Есть настоящий (глобальный) IPv6-адрес — не link-local, не ULA и не site-local.</summary>
     public bool HasGlobalIpv6 => Addresses.Any(x => x.AddressFamily == AddressFamily.InterNetworkV6
-        && !x.IsIPv6LinkLocal && !x.IsIPv6UniqueLocal && !x.IsIPv6SiteLocal);
+        && !x.IsIPv6LinkLocal && !x.IsIPv6UniqueLocal && !x.IsIPv6SiteLocal && !x.IsIPv6Teredo);
 }
 
 /// <summary>
@@ -119,7 +119,7 @@ public static partial class Diagnosis
         {
             return new StepResult("dnsPoison", StepStatus.Warn, "Провайдер подменяет DNS: " + string.Join(", ", spoofed),
                 "Это обычное дело в России. Тропа спрашивает такие домены через туннель, поэтому сайты откроются, если удалённый DNS не выключен.",
-                "Не выключайте удалённый DNS и FakeIP в разделе DNS.");
+                "Не меняйте удалённый DNS на DNS провайдера в разделе DNS.");
         }
 
         return new StepResult("dnsPoison", StepStatus.Ok, "Подмены DNS не видно",
@@ -133,6 +133,14 @@ public static partial class Diagnosis
     /// <summary>Служебные «фильтры» драйверов (NDIS LWF), которые Windows показывает как отдельные адаптеры.</summary>
     [GeneratedRegex(@"-[^-]*Filter-\d{4}$|Packet Scheduler|QoS Packet", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FilterPseudoAdapter();
+
+    /// <summary>
+    /// Есть ли у компьютера настоящий IPv6 от провайдера: включённый адаптер со шлюзом и глобальным
+    /// IPv6-адресом (не Teredo), не наш TUN. Без него прямые соединения по IPv6 всегда «сеть недоступна» (ADR-074).
+    /// </summary>
+    public static bool HostHasIpv6(IEnumerable<AdapterInfo> adapters) =>
+        adapters.Any(a => a.IsUp && a.HasDefaultGateway && a.HasGlobalIpv6
+            && !a.Addresses.Any(IsOwnTunAddress) && !IsOwnTunName(a.Name));
 
     /// <summary>Чужие VPN-адаптеры: включены, похожи на VPN и это не наш TUN.</summary>
     public static IReadOnlyList<AdapterInfo> ForeignVpnAdapters(IEnumerable<AdapterInfo> adapters) =>
@@ -176,7 +184,7 @@ public static partial class Diagnosis
         if (!connected)
             return new StepResult("leaks", StepStatus.Skipped, "Утечки проверяются при подключении");
 
-        var hasIpv6 = adapters.Any(a => a.IsUp && a.HasDefaultGateway && !a.Addresses.Any(IsOwnTunAddress) && a.HasGlobalIpv6);
+        var hasIpv6 = HostHasIpv6(adapters);
         var notes = new List<string>();
         var status = StepStatus.Ok;
 

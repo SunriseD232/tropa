@@ -199,3 +199,20 @@ public sealed class DiagnosticReportTests
         Assert.Contains("[Bad] Сервер не отвечает", report, StringComparison.Ordinal);
     }
 }
+
+public sealed class HostIpv6Tests
+{
+    private static AdapterInfo Adapter(string name, bool gateway, params string[] addresses) =>
+        new(name, name, true, addresses.Select(IPAddress.Parse).ToList(), gateway);
+
+    // ADR-074: только настоящий IPv6 у провайдера, а не Teredo, link-local или наш TUN.
+    [Fact]
+    public void Only_real_provider_ipv6_counts()
+    {
+        Assert.True(Diagnosis.HostHasIpv6([Adapter("Ethernet", true, "192.168.1.5", "2a02:6b8::1234")]));
+        Assert.False(Diagnosis.HostHasIpv6([Adapter("Ethernet", true, "192.168.1.5", "fe80::1")]));
+        Assert.False(Diagnosis.HostHasIpv6([Adapter("Ethernet", false, "2a02:6b8::1234")]));
+        Assert.False(Diagnosis.HostHasIpv6([Adapter("Teredo Tunneling Pseudo-Interface", true, "2001:0:2851:782c::1")]));
+        Assert.False(Diagnosis.HostHasIpv6([Adapter("Tropa", true, "172.19.0.1", "2a02:6b8::1")]));
+    }
+}

@@ -48,6 +48,12 @@ public sealed record SingBoxInput
     /// Всё, что пришло в него, идёт строго через сервер — независимо от маршрута и правил. null — входа нет.
     /// </summary>
     public int? ExitProbePort { get; init; }
+
+    /// <summary>
+    /// Есть ли у компьютера настоящий IPv6 от провайдера (Diagnosis.HostHasIpv6). Нет — DNS отвечает только
+    /// IPv4 даже без блокировки IPv6: иначе прямые соединения по IPv6 падают «сеть недоступна» (ADR-074).
+    /// </summary>
+    public bool HostIpv6 { get; init; } = true;
 }
 
 /// <summary>
@@ -328,6 +334,11 @@ public static class SingBoxConfigBuilder
 
         if (s.Dns.Fakeip)
         {
+            // ADR-073, как фильтр FakeIP в v2rayN: программы, которые держат адреса часами (Steam, лаунчеры,
+            // обновления Windows, проверка сети), получают настоящие адреса — иначе после переподключения
+            // они стучатся в забытый условный адрес («missing fakeip record», «серверы с данными недоступны»).
+            LocalIpv4Only(() => new JsonObject { ["domain_suffix"] = StrArray(FakeipExclusions.DomainSuffixes) });
+
             servers.Push(new JsonObject
             {
                 ["type"] = "fakeip",
@@ -335,7 +346,8 @@ public static class SingBoxConfigBuilder
                 ["inet4_range"] = "198.18.0.0/15",
                 ["inet6_range"] = "fc00::/18",
             });
-            rules.Push(new JsonObject { ["query_type"] = StrArray(["A", "AAAA"]), ["server"] = "fake" });
+            // TTL 1 с: Windows не держит условный адрес в своём кэше дольше, чем нужно (как rewrite_ttl в v2rayN).
+            rules.Push(new JsonObject { ["query_type"] = StrArray(["A", "AAAA"]), ["server"] = "fake", ["rewrite_ttl"] = 1 });
         }
 
         var dns = new JsonObject
@@ -344,7 +356,7 @@ public static class SingBoxConfigBuilder
             ["rules"] = rules,
             ["final"] = "remote",
         };
-        if (s.General.Ipv6Block)
+        if (s.General.Ipv6Block || !ctx.Input.HostIpv6)
             dns["strategy"] = "ipv4_only";
         if (!s.Dns.DnsCache)
             dns["disable_cache"] = true;

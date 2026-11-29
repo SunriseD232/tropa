@@ -23,6 +23,15 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
         && message.Contains("already exists", StringComparison.Ordinal);
 
     /// <summary>
+    /// Адаптер исчез, пока ядро его настраивало: «configure tun interface: set ipv4 address: Element not found»
+    /// (журнал разработчика, 2026-11-27). Обычно его в этот момент удаляет Windows после прошлого запуска.
+    /// </summary>
+    internal static bool IsTunVanished(string message) =>
+        message.Contains("configure tun interface", StringComparison.Ordinal)
+        && !message.Contains("create adapter", StringComparison.Ordinal)
+        && message.Contains("Element not found", StringComparison.Ordinal);
+
+    /// <summary>
     /// Адрес TUN уже занят чужим туннелем (Hiddify и другие клиенты на sing-box берут тот же 172.19.0.1):
     /// «configure tun interface: set ipv4 address: The object already exists» (ADR-070).
     /// </summary>
@@ -339,17 +348,44 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
     /// Кэш fakeip (домены, которые открывались) нужен только между переподключениями: при отключении
     /// его удаляем. Переподключение — это Start без Stop, его кэш не трогает.
     /// </summary>
+    private void FlushDnsCache()
+    {
+        if (options.Privileged && !DnsCacheFlush.TryFlush())
+            onLog("Не удалось сбросить DNS-кэш Windows: программы могут ещё недолго обращаться к старым адресам.");
+    }
+
+    /// <summary>Кэш не удалился при отключении — удалить перед следующим запуском ядра (ADR-074).</summary>
+    private bool _cacheDeletePending;
+
+    /// <summary>
+    /// Ядро держит cache.db отображённым в память ещё мгновения после выхода процесса — удаление сразу
+    /// падало «Access denied» (журнал разработчика, 2 установки, 2026-11-30), и список сайтов оставался
+    /// на диске. Теперь несколько повторов, а если не вышло — удаляем перед следующим запуском ядра.
+    /// </summary>
     private void DeleteCoreCache()
     {
         var path = Path.Combine(options.RunDirectory, SingBoxConfigBuilder.CacheFileName);
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            onLog("Не удалось удалить кэш ядра: " + ex.Message);
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+                _cacheDeletePending = false;
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt < 9)
+                {
+                    Thread.Sleep(200);
+                    continue;
+                }
+
+                _cacheDeletePending = true;
+                onLog("Не удалось удалить кэш ядра, удалю перед следующим подключением: " + ex.Message);
+                return;
+            }
         }
     }
 
@@ -433,6 +469,10 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
                 DisposeKillSwitch();
             await LaunchAsync(ct).ConfigureAwait(false);
 
+            // ADR-073: условные адреса FakeIP из прошлого подключения не должны пережить его в кэше Windows.
+            if (request.Mode == CaptureModeDto.Tun)
+                FlushDnsCache();
+
             if (request.Mode == CaptureModeDto.Tun && request.DisableSmartNameResolution && options.DnsRegistry is { } registry)
             {
                 _dnsPolicy = new DnsClientPolicy(registry, new ChangeJournal(options.JournalPath));
@@ -479,8 +519,11 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
             if (Status.State is ServiceState.Idle && _killSwitch is null)
                 return;
             SetStatus(new StatusEvent(ServiceState.Stopping, null, null));
+            var wasTun = _request?.Mode == CaptureModeDto.Tun;
             await StopCoreAsync(keepKillSwitch: keepBlocking).ConfigureAwait(false);
             DeleteCoreCache();
+            if (wasTun)
+                FlushDnsCache();
             SetStatus(_killSwitch is null
                 ? new StatusEvent(ServiceState.Idle, null, null)
                 : new StatusEvent(ServiceState.Idle, "Интернет заблокирован аварийной блокировкой: Тропа закрылась, не отключившись.", null, Blocking: true));
@@ -548,6 +591,8 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
     private async Task LaunchAsync(CancellationToken ct)
     {
         var request = _request ?? throw new InvalidOperationException("Нет конфига для запуска.");
+        if (_cacheDeletePending)
+            DeleteCoreCache();
         // Xray первым: sing-box сразу отправляет в него трафик гибридных серверов.
         if (request.XrayConfig is { } xrayConfig)
         {
@@ -567,7 +612,7 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
             else
             {
                 var name = CurrentTunName();
-                var staleRetried = false;
+                var staleRetries = 0;
                 for (var attempt = 0; ; attempt++)
                 {
                     try
@@ -576,15 +621,18 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
                             options.RunDirectory, _scrubber, onLog, ct, CoreProcess.TunStartTimeout).ConfigureAwait(false);
                         break;
                     }
-                    catch (CoreStartException ex) when (attempt < 2 && !staleRetried && IsStaleTunAdapter(ex.Message))
+                    catch (CoreStartException ex) when (attempt < 4 && staleRetries < 3 && (IsStaleTunAdapter(ex.Message) || IsTunVanished(ex.Message)))
                     {
                         // Адаптер Wintun от убитого ядра (выключение Windows, остановка службы при обновлении) Windows
                         // удаляет не сразу: «create adapter: … already exists | open existing adapter: Element not found».
-                        // GUID адаптера sing-box выводит из имени — с другим именем столкновения нет.
-                        staleRetried = true;
+                        // GUID адаптера sing-box выводит из имени — с другим именем столкновения нет. Бывает, что
+                        // застряли оба имени (журнал 2026-11-27): тогда чередуем их и ждём дольше — 1, 3, 5 с (ADR-074).
+                        staleRetries++;
                         name = UseTunName(OtherTunName(_tunName));
-                        onLog($"Адаптер туннеля от прошлого запуска ещё не удалён Windows, повтор с именем {name}…");
-                        await Task.Delay(StaleTunRetryDelay, ct).ConfigureAwait(false);
+                        onLog(IsTunVanished(ex.Message)
+                            ? $"Адаптер туннеля пропал во время настройки, повтор с именем {name}…"
+                            : $"Адаптер туннеля от прошлого запуска ещё не удалён Windows, повтор с именем {name}…");
+                        await Task.Delay(StaleTunRetryDelay * (2 * staleRetries - 1), ct).ConfigureAwait(false);
                     }
                     catch (CoreStartException ex) when (attempt < 2 && !_tunAddressAlt && IsTunAddressConflict(ex.Message))
                     {

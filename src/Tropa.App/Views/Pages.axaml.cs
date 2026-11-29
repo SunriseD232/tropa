@@ -14,7 +14,12 @@ internal sealed partial class HomeView : UserControl
 
 internal sealed partial class ServersView : UserControl
 {
-    public ServersView() => InitializeComponent();
+    public ServersView()
+    {
+        InitializeComponent();
+        // После «⋯» правый щелчок по строке снова открывает меню у указателя, а не у той кнопки.
+        RowMenu.Closed += (_, _) => RowMenu.PlacementTarget = null;
+    }
 
     // «⋯» у строки: выделить этот сервер и открыть то же меню, что и по правому щелчку.
     private void OnRowMore(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -27,7 +32,10 @@ internal sealed partial class ServersView : UserControl
             List.SelectedItem = item;
         }
 
-        RowMenu.Open(button);
+        // Меню привязано к списку: открыть его на кнопке нельзя — Avalonia бросает «Cannot show ContentMenu
+        // on a different control», и Тропа падала (журнал 2026-11-29). Открываем на списке, рядом с кнопкой.
+        RowMenu.PlacementTarget = button;
+        RowMenu.Open(List);
     }
 
     private void OnClearPicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => List.SelectedItems?.Clear();

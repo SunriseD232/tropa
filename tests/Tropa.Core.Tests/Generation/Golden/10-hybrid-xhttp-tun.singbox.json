@@ -69,11 +69,58 @@
         "server": "local"
       },
       {
+        "domain_suffix": [
+          "steamcontent.com",
+          "steampipe.akamaized.net",
+          "steamserver.net",
+          "steampowered.com",
+          "steamstatic.com",
+          "epicgames.com",
+          "epicgames.dev",
+          "battle.net",
+          "blizzard.com",
+          "windowsupdate.com",
+          "update.microsoft.com",
+          "delivery.mp.microsoft.com",
+          "msftconnecttest.com",
+          "msftncsi.com",
+          "time.windows.com",
+          "pool.ntp.org"
+        ],
+        "query_type": [
+          "AAAA"
+        ],
+        "action": "predefined",
+        "rcode": "NOERROR"
+      },
+      {
+        "domain_suffix": [
+          "steamcontent.com",
+          "steampipe.akamaized.net",
+          "steamserver.net",
+          "steampowered.com",
+          "steamstatic.com",
+          "epicgames.com",
+          "epicgames.dev",
+          "battle.net",
+          "blizzard.com",
+          "windowsupdate.com",
+          "update.microsoft.com",
+          "delivery.mp.microsoft.com",
+          "msftconnecttest.com",
+          "msftncsi.com",
+          "time.windows.com",
+          "pool.ntp.org"
+        ],
+        "server": "local"
+      },
+      {
         "query_type": [
           "A",
           "AAAA"
         ],
-        "server": "fake"
+        "server": "fake",
+        "rewrite_ttl": 1
       }
     ],
     "final": "remote",

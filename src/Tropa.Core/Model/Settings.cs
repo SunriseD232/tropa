@@ -96,7 +96,20 @@ public sealed record DnsSettings
     public string RemoteDns { get; init; } = "https://1.1.1.1/dns-query";
     public string LocalDns { get; init; } = "77.88.8.8";
     public LocalDnsRule LocalDnsRule { get; init; } = LocalDnsRule.Russian;
-    public bool Fakeip { get; init; } = true;
+    /// <summary>
+    /// FakeIP. С ADR-073 выключен по умолчанию, как в v2rayN: долгоживущие программы (Steam, Discord)
+    /// держат условные адреса дольше, чем ядро их помнит, — «missing fakeip record» у 12 из 17 установок.
+    /// </summary>
+    public bool Fakeip { get; init; }
+
+    /// <summary>
+    /// Ревизия значения по умолчанию у FakeIP (ADR-073). В settings.json до 0.1.34 поля нет — читается 0,
+    /// и <see cref="SettingsMigrations"/> один раз выключает FakeIP, включённый тогда по умолчанию.
+    /// </summary>
+    public int FakeipDefaultRev { get; init; } = CurrentFakeipDefaultRev;
+
+    public const int CurrentFakeipDefaultRev = 1;
+
     public bool Sniffing { get; init; } = true;
     public bool RouteOnly { get; init; }
     public bool DnsHijack { get; init; } = true;

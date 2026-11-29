@@ -40,6 +40,14 @@ public sealed class LogAnomalyTests
     public void Stale_tun_adapter_is_recognized(string message, bool expected) =>
         Assert.Equal(expected, CoreSupervisor.IsStaleTunAdapter(message));
 
+    // Журнал 2026-11-27: адаптер исчез, пока ядро ставило ему адрес (ADR-074).
+    [Theory]
+    [InlineData("FATAL[0003] start service: start inbound/tun[tun-in]: configure tun interface: set ipv4 address: Element not found.", true)]
+    [InlineData("FATAL[0015] start service: start inbound/tun[tun-in]: configure tun interface: (create adapter: Cannot create a file when that file already exists. | open existing adapter: Element not found.)", false)]
+    [InlineData("FATAL[0000] start service: start inbound/tun[tun-in]: configure tun interface: set ipv4 address: The object already exists.", false)]
+    public void Vanished_tun_adapter_is_recognized(string message, bool expected) =>
+        Assert.Equal(expected, CoreSupervisor.IsTunVanished(message));
+
     // Журнал 2026-11-24: рядом работал Hiddify со своим TUN на том же 172.19.0.1 (ADR-070).
     [Theory]
     [InlineData("FATAL[0000] start service: start inbound/tun[tun-in]: configure tun interface: set ipv4 address: The object already exists.", true)]

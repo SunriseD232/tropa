@@ -30,7 +30,8 @@
       { "rule_set": ["ru-services", "geosite-category-ru"], "query_type": ["AAAA"],
         "action": "predefined", "rcode": "NOERROR" },      // прямым доменам — только IPv4 (ADR-066)
       { "rule_set": ["ru-services", "geosite-category-ru"], "server": "local" },
-      { "query_type": ["A", "AAAA"], "server": "fake" }   // только при fakeip и mode=tun
+      { "domain_suffix": ["steamcontent.com", "…"], "server": "local" }, // FakeipExclusions, с AAAA→NOERROR перед ним (ADR-073)
+      { "query_type": ["A", "AAAA"], "server": "fake", "rewrite_ttl": 1 }   // только при fakeip (по умолчанию выкл.) и mode=tun
     ],
     "final": "remote",
     "strategy": "ipv4_only"                                // при ipv6Block

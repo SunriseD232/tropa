@@ -104,14 +104,70 @@ public static partial class NetLogClassifier
         var s = line;
         s = TimestampRx().Replace(s, "");
         s = UrlRx().Replace(s, "<url>");
-        s = Ipv6Rx().Replace(s, "<addr>");
-        s = Ipv4Rx().Replace(s, "<addr>");
-        s = DomainRx().Replace(s, "<addr>");
-        s = PortRx().Replace(s, "<addr>");
+        // Порт важен только у прямых соединений (что именно не открывается); у сервера он лишь дробит шаблоны.
+        var ports = line.Contains("[direct]", StringComparison.Ordinal);
+        s = Ipv6Rx().Replace(s, m => AddressToken(m.Value, ports));
+        s = Ipv4Rx().Replace(s, m => AddressToken(m.Value, ports));
+        s = DomainRx().Replace(s, m => DomainToken(m.Value, ports));
+        s = PortRx().Replace(s, m => "<addr>" + (ports ? PortToken(m.Value[(m.Value.LastIndexOf(':') + 1)..]) : ""));
         s = HexRx().Replace(s, "<id>");
         s = NumberRx().Replace(s, "N");
         s = SpacesRx().Replace(s, " ").Trim();
         return s.Length > 300 ? s[..300] + "…" : s;
+    }
+
+    // ADR-074: чтобы по журналу было видно, какой DNS не отвечает и куда идут прямые соединения, в шаблоне
+    // остаются три грубых признака — ни один не указывает на сайт или пользователя:
+    //  • публичный DNS по названию («<dns-yandex>») — только из этого списка, DNS провайдера остаётся «<addr>»;
+    //  • российская зона домена («<addr.ru>»): такие сайты спрашиваются у локального DNS и идут напрямую;
+    //  • известный порт (:https, :http, :dns, :dot), остальные порты по-прежнему скрыты.
+    private static readonly Dictionary<string, string> PublicDns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["77.88.8.8"] = "yandex", ["77.88.8.1"] = "yandex", ["77.88.8.88"] = "yandex", ["77.88.8.2"] = "yandex",
+        ["1.1.1.1"] = "cloudflare", ["1.0.0.1"] = "cloudflare", ["2606:4700:4700::1111"] = "cloudflare",
+        ["8.8.8.8"] = "google", ["8.8.4.4"] = "google", ["2001:4860:4860::8888"] = "google",
+        ["9.9.9.9"] = "quad9", ["149.112.112.112"] = "quad9",
+        ["94.140.14.14"] = "adguard", ["94.140.15.15"] = "adguard",
+        ["208.67.222.222"] = "opendns", ["208.67.220.220"] = "opendns",
+    };
+
+    private static string PortToken(string port) => port switch
+    {
+        "443" => ":https",
+        "80" => ":http",
+        "53" => ":dns",
+        "853" => ":dot",
+        _ => "",
+    };
+
+    private static (string Host, string Port) SplitPort(string value)
+    {
+        var v = value.Trim('[', ']');
+        if (value.StartsWith('[') && value.Contains("]:", StringComparison.Ordinal))
+        {
+            var close = value.IndexOf("]:", StringComparison.Ordinal);
+            return (value[1..close], value[(close + 2)..]);
+        }
+
+        // IPv4 или домен с портом; у голого IPv6 двоеточий больше одного — порта нет.
+        var colon = value.LastIndexOf(':');
+        if (colon > 0 && value.IndexOf(':') == colon)
+            return (value[..colon], value[(colon + 1)..]);
+        return (v, "");
+    }
+
+    private static string AddressToken(string value, bool ports)
+    {
+        var (host, port) = SplitPort(value);
+        var name = PublicDns.TryGetValue(host, out var dns) ? "<dns-" + dns + ">" : "<addr>";
+        return name + (ports ? PortToken(port) : "");
+    }
+
+    private static string DomainToken(string value, bool ports)
+    {
+        var (host, port) = SplitPort(value);
+        var tld = host[(host.LastIndexOf('.') + 1)..].ToLowerInvariant();
+        return (tld is "ru" or "su" or "xn--p1ai" ? "<addr.ru>" : "<addr>") + (ports ? PortToken(port) : "");
     }
 
     /// <summary>Мягкое обезличивание обычных строк Тропы: адреса и домены прячутся, числа (порты, коды) остаются.</summary>

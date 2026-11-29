@@ -120,7 +120,7 @@
 | remoteDns | URL DoH | https://1.1.1.1/dns-query |
 | localDns | адрес | 77.88.8.8 |
 | localDnsRule | ru/direct/none | ru |
-| fakeip | bool | true |
+| fakeip | bool | false (ADR-073; старые настройки переводятся один раз) |
 | sniffing | bool | true |
 | routeOnly | bool | false |
 | dnsHijack | bool | true |

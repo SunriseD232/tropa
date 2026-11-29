@@ -292,7 +292,7 @@ public sealed class StateStore(string directory)
         }
 
         var active = profiles.Any(p => p.Profile.Id == dto.ActiveProfileId) ? dto.ActiveProfileId : null;
-        return new AppState { Settings = dto.Settings, Subscriptions = subscriptions, Profiles = profiles, ActiveProfileId = active };
+        return new AppState { Settings = SettingsMigrations.Apply(dto.Settings), Subscriptions = subscriptions, Profiles = profiles, ActiveProfileId = active };
     }
 }
 

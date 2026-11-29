@@ -1100,11 +1100,30 @@ public sealed partial class TropaEngine : IAsyncDisposable
 
                 return;
             }
-            // Сеть после пробуждения поднимается не сразу.
+            // Сеть после пробуждения поднимается не сразу. Раньше ждали ровно 3 с и запускали ядро, даже если
+            // шлюза ещё нет: sing-box стартовал без маршрута в интернет и до 25 минут сыпал «no route to
+            // internet» (журнал разработчика, 9 установок, 2026-11-30, ADR-074). Теперь ждём шлюз до 30 с.
             await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            var gateway = await WaitForGatewayAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            _lastTick = _now(); // ожидание — не сон компьютера
+            if (!gateway)
+            {
+                if (!NoNetwork && Status.State == ConnectionState.Connected)
+                {
+                    NoNetwork = true;
+                    Log?.Invoke(this, "Сеть не появилась — жду её и переподключусь, когда появится шлюз.");
+                    SetStatus(Status with { Message = WithNoNetworkNote(Status.Message) });
+                }
+
+                // Пустая подпись: когда шлюз появится, сеть «сменится», и переподключение пойдёт обычным путём.
+                _networkSignature = "";
+                return;
+            }
+
             Log?.Invoke(this, slept ? "Компьютер проснулся — переподключаюсь." : "Сеть сменилась — переподключаюсь.");
             await ReconnectAsync(slept ? "wake" : "network", CancellationToken.None).ConfigureAwait(false);
             _networkSignature = NetworkSignature();
+            _lastTick = _now();
         }
         catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or InvalidOperationException or ObjectDisposedException)
         {
@@ -1130,6 +1149,33 @@ public sealed partial class TropaEngine : IAsyncDisposable
             return null;
         var rest = message.Replace(NoNetworkNote, "", StringComparison.Ordinal).Trim();
         return rest.Length == 0 ? null : rest;
+    }
+
+    /// <summary>Ждёт адаптер со шлюзом (не наш TUN). false — так и не появился за отведённое время.</summary>
+    private static async Task<bool> WaitForGatewayAsync(TimeSpan timeout)
+    {
+        // Счётчиком, а не по _now: в тестах часы подменены и могут стоять на месте.
+        for (var waited = TimeSpan.Zero; ; waited += TimeSpan.FromMilliseconds(500))
+        {
+            if (NetworkSignatureSafe().Length > 0)
+                return true;
+            if (waited >= timeout)
+                return false;
+            await Task.Delay(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Есть ли настоящий IPv6 у провайдера (ADR-074). Не смогли узнать — считаем, что есть: так было раньше.</summary>
+    private static bool HostHasIpv6Safe()
+    {
+        try
+        {
+            return Diagnosis.HostHasIpv6(LocalNetwork.Adapters());
+        }
+        catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     private static string NetworkSignatureSafe()
@@ -1452,6 +1498,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
             XrayAuth = xrayAuth,
             XrayPath = service?.XrayPath ?? CoreProcess.ExecutablePath(_locations, "xray"),
             ExitProbePort = exitProbePort,
+            HostIpv6 = HostHasIpv6Safe(),
         });
         var xrayReadiness = xrayPorts.Values.FirstOrDefault();
 

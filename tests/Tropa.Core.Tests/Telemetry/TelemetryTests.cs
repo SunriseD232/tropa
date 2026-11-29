@@ -116,6 +116,24 @@ public sealed class TelemetryTests
     }
 
     [Fact]
+    public void Templates_keep_public_dns_ru_zone_and_known_direct_ports()
+    {
+        // ADR-074: какой DNS не ответил и куда шли прямые соединения — без сайтов и адресов пользователя.
+        var dns = NetLogClassifier.Template("ERROR dns: lookup failed for site.example: exchange6: dial udp 77.88.8.8:53: i/o timeout");
+        Assert.Contains("<dns-yandex>", dns, StringComparison.Ordinal);
+        Assert.DoesNotContain("site", dns, StringComparison.Ordinal);
+        var isp = NetLogClassifier.Template("ERROR dns: exchange: dial udp 10.20.30.40:53: i/o timeout");
+        Assert.DoesNotContain("10.20", isp, StringComparison.Ordinal);
+        Assert.DoesNotContain("<dns-", isp, StringComparison.Ordinal);
+
+        var ru = NetLogClassifier.Template("ERROR connection: open connection to shop.example.ru:443 using outbound/direct[direct]: dial tcp 5.6.7.8:443: i/o timeout");
+        Assert.Equal("ERROR connection: open connection to <addr.ru>:https using outbound/direct[direct]: dial tcp <addr>:https: i/o timeout", ru);
+        var odd = NetLogClassifier.Template("ERROR connection: open connection to 5.6.7.8:27015 using outbound/direct[direct]: dial tcp 5.6.7.8:27015: i/o timeout");
+        Assert.DoesNotContain("27015", odd, StringComparison.Ordinal);
+        Assert.Contains("dial tcp <addr>: i/o timeout", odd, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Ordinary_lines_are_not_network_errors()
     {
         Assert.Null(NetLogClassifier.Classify("Сеть сменилась — переподключаюсь."));

@@ -32,8 +32,14 @@ public sealed class SingBoxGoldenTests
     internal static readonly Profile Ss2022 = WithId(Ok("ss://2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw%3D%3D@ss.example.com:8388#SS-2022"), 14);
     internal static readonly Profile Hy2 = WithId(Ok("hysteria2://hy2pass@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=obfspw#HY2"), 15);
 
-    // Эталоны сняты с маршрутом «Всё, кроме российского»; сценарии с другим маршрутом задают его явно.
-    private static readonly AppSettings Defaults = new() { Routing = new RoutingSettings { Preset = RoutePreset.ExceptRu } };
+    // Эталоны сняты с маршрутом «Всё, кроме российского» и с FakeIP (с ADR-073 он выключен по умолчанию,
+    // но включённый — самый сложный DNS); сценарии с другим маршрутом задают его явно. Сценарий 13 —
+    // настоящие значения по умолчанию, без FakeIP.
+    private static readonly AppSettings Defaults = new()
+    {
+        Routing = new RoutingSettings { Preset = RoutePreset.ExceptRu },
+        Dns = new DnsSettings { Fakeip = true },
+    };
 
     public static TheoryData<string> Scenarios => new(All.Keys);
 
@@ -389,6 +395,18 @@ public sealed class SingBoxGoldenTests
             match.Remove("server");
             Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(match, aaaa));
         }
+    }
+
+    // Журнал разработчика, 2026-11-30: без блокировки IPv6 и без IPv6 у провайдера прямые соединения по IPv6
+    // падали «unreachable network» (~45 тыс. за неделю). Нет IPv6 у компьютера — DNS отвечает только IPv4 (ADR-074).
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Dns_is_ipv4_only_when_host_has_no_ipv6(bool hostIpv6, bool ipv4Only)
+    {
+        var settings = Defaults with { General = Defaults.General with { Ipv6Block = false } };
+        var dns = System.Text.Json.Nodes.JsonNode.Parse(SingBoxConfigBuilder.Build(Input(settings, Reality) with { HostIpv6 = hostIpv6 }))!["dns"]!;
+        Assert.Equal(ipv4Only ? "ipv4_only" : null, (string?)dns["strategy"]);
     }
 
     [Theory]
