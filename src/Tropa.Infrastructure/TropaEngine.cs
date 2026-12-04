@@ -88,6 +88,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
         StartupWarning = loaded.Warning;
         Log += (_, line) => Remember(line);
         Log += (_, line) => OnLogForFailover(line);
+        Log += (_, line) => OnLogForDirectHint(line);
         InitTelemetry(telemetry);
     }
 
@@ -900,11 +901,11 @@ public sealed partial class TropaEngine : IAsyncDisposable
     /// Через подключение, если оно есть и так задано в настройках (geoViaProxy): сервер обновлений
     /// на GitHub в России может открываться плохо. Иначе напрямую.
     /// </summary>
-    private HttpClient UpdateHttp()
+    private HttpClient UpdateHttp(bool direct = false)
     {
         // Сжатие нужно списку выпусков ядер с GitHub (~10 МБ JSON → ~1 МБ); лимиты считаются по распакованным байтам.
         var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(15), AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate };
-        if (Status.State == ConnectionState.Connected && State.Settings.Cores.GeoViaProxy && _mixedPort > 0)
+        if (!direct && UpdatesViaProxy)
         {
             handler.UseProxy = true;
             handler.Proxy = new WebProxy($"socks5://127.0.0.1:{_mixedPort}") { Credentials = new NetworkCredential(Auth.Username, Auth.Password) };
@@ -919,6 +920,8 @@ public sealed partial class TropaEngine : IAsyncDisposable
         return http;
     }
 
+    private bool UpdatesViaProxy => Status.State == ConnectionState.Connected && State.Settings.Cores.GeoViaProxy && _mixedPort > 0;
+
     private CoreLocations CurrentLocations => _service is { IsConnected: true } service
         ? _locations with { Sequence = service.UpdateSequence }
         : _locations;
@@ -926,29 +929,54 @@ public sealed partial class TropaEngine : IAsyncDisposable
     /// <summary>Проверка обновлений по подписанному манифесту. Ничего не скачивает, кроме манифеста.</summary>
     public async Task<UpdateCheck> CheckUpdatesAsync(CancellationToken ct = default)
     {
-        using var http = UpdateHttp();
+        var viaProxy = UpdatesViaProxy;
         UpdateCheck check;
         try
         {
-            check = await new UpdateClient(http, Updates).CheckAsync(CurrentLocations, AppVersion,
-                State.Settings.Cores.LastManifestSequence, _now(), ct).ConfigureAwait(false);
+            check = await CheckOnceAsync(direct: false).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (Exception first) when (viaProxy && IsNetworkFailure(first, ct))
         {
-            // Тихая проверка молчит в интерфейсе — без этой записи не понять, почему человек сидит на старой версии.
-            // Только класс ошибки и код HTTP: в тексте может быть адрес.
-            var viaProxy = Status.State == ConnectionState.Connected && State.Settings.Cores.GeoViaProxy && _mixedPort > 0;
-            Rec(Ev.UpdateCheckFailed, ("type", ex.GetType().Name),
-                ("http", (ex as HttpRequestException)?.StatusCode is { } code ? ((int)code).ToString(System.Globalization.CultureInfo.InvariantCulture) : null),
-                ("socket", (ex.InnerException as System.Net.Sockets.SocketException)?.SocketErrorCode.ToString()),
-                ("viaProxy", Flag(viaProxy)), ("connected", Flag(Status.State == ConnectionState.Connected)));
+            // Через сервер GitHub не ответил (журнал 2026-12-04: 16 таймаутов подряд у одной установки) — напрямую (ADR-076).
+            try
+            {
+                check = await CheckOnceAsync(direct: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsNetworkFailure(ex, ct))
+            {
+                RecUpdateFailed(ex, viaProxy, directToo: true);
+                throw;
+            }
+        }
+        catch (Exception ex) when (IsNetworkFailure(ex, ct))
+        {
+            RecUpdateFailed(ex, viaProxy, directToo: false);
             throw;
         }
 
         UpdateSettings(s => s with { Cores = s.Cores with { LastManifestSequence = check.Manifest.Manifest.Sequence, LastUpdateCheck = _now() } });
         Rec(Ev.UpdateCheck, ("sequence", check.Manifest.Manifest.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         return check;
+
+        async Task<UpdateCheck> CheckOnceAsync(bool direct)
+        {
+            using var http = UpdateHttp(direct);
+            return await new UpdateClient(http, Updates).CheckAsync(CurrentLocations, AppVersion,
+                State.Settings.Cores.LastManifestSequence, _now(), ct).ConfigureAwait(false);
+        }
     }
+
+    private static bool IsNetworkFailure(Exception ex, CancellationToken ct) => ex is not OperationCanceledException || !ct.IsCancellationRequested;
+
+    /// <summary>
+    /// Тихая проверка молчит в интерфейсе — без этой записи не понять, почему человек сидит на старой версии.
+    /// Только класс ошибки и код HTTP: в тексте может быть адрес.
+    /// </summary>
+    private void RecUpdateFailed(Exception ex, bool viaProxy, bool directToo) =>
+        Rec(Ev.UpdateCheckFailed, ("type", ex.GetType().Name),
+            ("http", (ex as HttpRequestException)?.StatusCode is { } code ? ((int)code).ToString(System.Globalization.CultureInfo.InvariantCulture) : null),
+            ("socket", (ex.InnerException as System.Net.Sockets.SocketException)?.SocketErrorCode.ToString()),
+            ("viaProxy", Flag(viaProxy)), ("directToo", Flag(directToo)), ("connected", Flag(Status.State == ConnectionState.Connected)));
 
     /// <summary>
     /// Скачивает и устанавливает новые ядра и наборы правил. Со службой — её каталог (она проверяет всё
@@ -1565,6 +1593,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
         }
 
         _trafficCts = new CancellationTokenSource();
+        ResetDirectHint();
         _ = PumpTrafficAsync(new ClashApi(clashPort, clashSecret), _trafficCts.Token);
         _ = MonitorAsync(active.Id, _trafficCts.Token);
         _ = MeasureUdpAsync(new ClashApi(clashPort, clashSecret), active.Protocol, _trafficCts.Token);

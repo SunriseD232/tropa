@@ -29,7 +29,10 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
     internal static bool IsTunVanished(string message) =>
         message.Contains("configure tun interface", StringComparison.Ordinal)
         && !message.Contains("create adapter", StringComparison.Ordinal)
-        && message.Contains("Element not found", StringComparison.Ordinal);
+        && (message.Contains("Element not found", StringComparison.Ordinal)
+            // Windows 10 (журнал 2026-12-04, ADR-076): «open interface take too much time to finish!» и через 15 с
+            // «configure tun interface: The system cannot find the file specified» — тот же адаптер, удаляемый Windows.
+            || message.Contains("cannot find the file specified", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Адрес TUN уже занят чужим туннелем (Hiddify и другие клиенты на sing-box берут тот же 172.19.0.1):
@@ -106,25 +109,49 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
     private string TunNamePath => Path.Combine(options.DataDirectory, "tun-name.txt");
 
     /// <summary>
-    /// Первый запуск TUN после старта службы (обычно после загрузки Windows): адаптер прошлого сеанса мог
-    /// остаться, если ядро убили при выключении. Берём не то имя, что было в прошлый раз. Файла нет —
-    /// прошлые версии Тропы всегда брали «Tropa».
+    /// Имя адаптера для очередного запуска TUN. Windows 10 удаляет адаптер остановленного ядра секунды, а то и
+    /// десятки секунд: с тем же именем ядро 15 с ждёт и падает (журнал 2026-12-04 — подключение по 20–40 с почти
+    /// каждый раз). Поэтому каждый запуск берёт не то имя, что в прошлый раз (в том числе в прошлом сеансе службы —
+    /// из файла; файла нет — прошлые версии брали «Tropa»), а если адаптер с ним ещё есть, а с другим нет — другое.
     /// </summary>
-    private string CurrentTunName()
+    private string NextTunName()
     {
-        if (_tunName is not null)
-            return _tunName;
-        string? last = null;
-        try
+        var last = _tunName;
+        if (last is null)
         {
-            if (File.Exists(TunNamePath))
-                last = File.ReadAllText(TunNamePath).Trim();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
+            try
+            {
+                if (File.Exists(TunNamePath))
+                    last = File.ReadAllText(TunNamePath).Trim();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
 
-        return UseTunName(OtherTunName(last ?? Core.Diagnostics.Diagnosis.OwnTunNameAlt));
+        return UseTunName(PickTunName(last ?? Core.Diagnostics.Diagnosis.OwnTunNameAlt, AdapterExists));
+    }
+
+    /// <summary>Не прошлое имя; если адаптер с ним ещё не удалён, а с прошлым уже удалён — прошлое.</summary>
+    internal static string PickTunName(string last, Func<string, bool> exists)
+    {
+        ArgumentNullException.ThrowIfNull(exists);
+        var next = OtherTunName(last);
+        var other = OtherTunName(next);
+        return exists(next) && !exists(other) ? other : next;
+    }
+
+    private static bool AdapterExists(string name)
+    {
+        try
+        {
+            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .Any(n => n.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return false;
+        }
     }
 
     private string UseTunName(string name)
@@ -611,7 +638,7 @@ internal sealed class CoreSupervisor(ServiceOptions options, Action<StatusEvent>
             }
             else
             {
-                var name = CurrentTunName();
+                var name = NextTunName();
                 var staleRetries = 0;
                 for (var attempt = 0; ; attempt++)
                 {

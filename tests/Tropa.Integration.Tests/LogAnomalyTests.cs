@@ -45,6 +45,8 @@ public sealed class LogAnomalyTests
     [InlineData("FATAL[0003] start service: start inbound/tun[tun-in]: configure tun interface: set ipv4 address: Element not found.", true)]
     [InlineData("FATAL[0015] start service: start inbound/tun[tun-in]: configure tun interface: (create adapter: Cannot create a file when that file already exists. | open existing adapter: Element not found.)", false)]
     [InlineData("FATAL[0000] start service: start inbound/tun[tun-in]: configure tun interface: set ipv4 address: The object already exists.", false)]
+    // Журнал 2026-12-04, Windows 10: адаптер, который Windows ещё удаляет (ADR-076).
+    [InlineData("WARN inbound/tun[tun-in]: open interface take too much time to finish!FATAL[0015] start service: start inbound/tun[tun-in]: configure tun interface: The system cannot find the file specified.", true)]
     public void Vanished_tun_adapter_is_recognized(string message, bool expected) =>
         Assert.Equal(expected, CoreSupervisor.IsTunVanished(message));
 
@@ -94,6 +96,28 @@ public sealed class LogAnomalyTests
         Assert.Equal("Tropa-2", CoreSupervisor.OtherTunName(null));
         Assert.True(Tropa.Core.Diagnostics.Diagnosis.IsOwnTunName("tropa-2"));
         Assert.False(Tropa.Core.Diagnostics.Diagnosis.IsOwnTunName("Tropa-3"));
+    }
+
+    // Журнал 2026-12-04: тысячи прямых соединений висят до таймаута у маршрута «Только заблокированное» (ADR-076).
+    [Theory]
+    [InlineData("ERROR connection: open connection to 203.0.113.5:443 using outbound/direct[direct]: dial tcp 203.0.113.5:443: i/o timeout", true)]
+    [InlineData("ERROR connection: open connection to 203.0.113.5:443 using outbound/vless[proxy]: dial tcp 203.0.113.5:443: i/o timeout", false)]
+    [InlineData("ERROR router: process DNS packet: dial udp 77.88.8.8:53: no route to internet", false)]
+    [InlineData("ERROR connection: open connection to [2a00::1]:443 using outbound/direct[direct]: connectex: A socket operation was attempted to an unreachable network.", false)]
+    public void Direct_timeout_is_recognized(string line, bool expected) =>
+        Assert.Equal(expected, Tropa.Infrastructure.TropaEngine.IsDirectTimeout(line));
+
+    // ADR-076: каждый запуск — не прошлое имя; прошлое — только если адаптер с новым ещё не удалён, а с прошлым уже.
+    [Theory]
+    [InlineData("Tropa", "", "Tropa-2")]
+    [InlineData("Tropa-2", "", "Tropa")]
+    [InlineData("Tropa", "Tropa", "Tropa-2")]
+    [InlineData("Tropa", "Tropa-2", "Tropa")]
+    [InlineData("Tropa", "Tropa,Tropa-2", "Tropa-2")]
+    public void Tun_name_avoids_adapter_still_being_removed(string last, string existing, string expected)
+    {
+        var present = existing.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(expected, CoreSupervisor.PickTunName(last, present.Contains));
     }
 
     [Fact]

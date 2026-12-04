@@ -78,7 +78,7 @@ public sealed partial class TropaEngine
             api.Dispose();
             if (mode != FailoverMode.Off)
             {
-                Log?.Invoke(this, "Резервный сервер: подходящего нет — проверьте серверы (нужен рабочий сервер на другом адресе).");
+                Log?.Invoke(this, "Резервный сервер: подходящего нет — проверьте серверы (нужен ещё хотя бы один рабочий сервер).");
                 Rec(Ev.FailoverStuck, ("why", "noStandby"));
             }
 

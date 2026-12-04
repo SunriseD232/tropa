@@ -50,6 +50,9 @@ public sealed class SingBoxGoldenTests
         // Новый маршрут по умолчанию и служебный вход проверки страны выхода (первым правилом — в сервер).
         ["13-default-blocked-only-exit-probe"] = () => Input(new AppSettings(), Reality) with { ExitProbePort = 19191 },
 
+        // Нет IPv6 у провайдера, IPv6 не заблокирован (ADR-074, ADR-076): DNS только IPv4, а IPv6, что ушёл бы напрямую, — reject.
+        ["19-no-host-ipv6-blocked-only"] = () => Input(new AppSettings(), Reality) with { HostIpv6 = false },
+
         // Hysteria2 активный, Mux включён — у Hysteria2 (QUIC) его быть не должно.
         ["12-hysteria2-no-mux"] = () => Input(
             Defaults with { Dpi = Defaults.Dpi with { Mux = true } }, Hy2, [Ss2022, Hy2]),

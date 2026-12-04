@@ -349,7 +349,7 @@ internal sealed partial class SettingsViewModel : ObservableObject
         new ChoiceRow("Какой сервер держать в резерве", "failoverServer", Opts(FailoverAuto),
             s => s.Connection.FailoverServerId is { } id ? _failoverIds.IndexOf(id) + 1 : 0,
             (s, i) => s with { Connection = s.Connection with { FailoverServerId = i > 0 && i <= _failoverIds.Count ? _failoverIds[i - 1] : null } },
-            hint: "Автоматически — самый быстрый из проверенных на другом адресе: сервер на том же адресе обычно блокируют вместе с выбранным.",
+            hint: "Автоматически — самый быстрый из проверенных, лучше на другом адресе: сервер на том же адресе обычно блокируют вместе с выбранным.",
             liveOptions: FailoverOptions),
         new ChoiceRow("Проверять серверов одновременно", "parallel", Opts("2", "5", "10"),
             s => s.Connection.Parallel switch { 2 => 0, 10 => 2, _ => 1 },

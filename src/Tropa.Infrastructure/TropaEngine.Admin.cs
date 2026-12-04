@@ -17,6 +17,16 @@ public sealed partial class TropaEngine
     private CancellationTokenSource? _publishDebounce;
     private string? _lastPublishedFingerprint;
 
+    /// <summary>
+    /// Пауза после неудачной публикации (ADR-076): 1, 2, 4… до 30 минут. Журнал 2026-12-02 — 102 неудачи за 5 часов:
+    /// любое изменение состояния (даже результат проверки сервера) запускало новую попытку. 0 — последняя удалась.
+    /// </summary>
+    private TimeSpan _publishBackoff;
+
+    private DateTimeOffset _publishNotBefore;
+
+    private static readonly TimeSpan PublishBackoffMax = TimeSpan.FromMinutes(30);
+
     /// <summary>Чем закончилась последняя публикация для друзей; null — ещё не публиковали.</summary>
     public string? AdminPublishStatus { get; private set; }
 
@@ -110,15 +120,31 @@ public sealed partial class TropaEngine
         if (FriendsServerCount == 0)
             return SetPublishStatus("Нет серверов для друзей: добавьте их в «Мои» на экране «Серверы».");
         var json = BuildFriendsDocument(_now());
+        var proxy = LocalProxyIfConnected();
         try
         {
-            await AdminPublisher.PublishAsync(url, key, json, LocalProxyIfConnected(), ct).ConfigureAwait(false);
+            try
+            {
+                await AdminPublisher.PublishAsync(url, key, json, proxy, ct).ConfigureAwait(false);
+            }
+            catch (AdminPublishException) when (proxy is not null)
+            {
+                // Через сервер не вышло (сервер публикации сам может быть за тем же relay) — пробуем напрямую.
+                await AdminPublisher.PublishAsync(url, key, json, null, ct).ConfigureAwait(false);
+            }
+
             _lastPublishedFingerprint = BuildFriendsDocument(DateTimeOffset.UnixEpoch);
+            _publishBackoff = TimeSpan.Zero;
             return SetPublishStatus(null);
         }
         catch (AdminPublishException ex)
         {
-            Log?.Invoke(this, "Публикация для друзей не удалась: " + Scrubber.Scrub(ex.Message));
+            _publishBackoff = _publishBackoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1)
+                : _publishBackoff * 2 > PublishBackoffMax ? PublishBackoffMax : _publishBackoff * 2;
+            _publishNotBefore = _now() + _publishBackoff;
+            Log?.Invoke(this, $"Публикация для друзей не удалась: {Scrubber.Scrub(ex.Message)} Повтор через {(int)_publishBackoff.TotalMinutes} мин.");
+            // Повтор сам, даже если больше ничего не изменится.
+            SchedulePublish();
             return SetPublishStatus(Scrubber.Scrub(ex.Message));
         }
     }
@@ -156,7 +182,9 @@ public sealed partial class TropaEngine
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), cts.Token).ConfigureAwait(false);
+                // После неудачи — не раньше конца паузы, сколько бы изменений ни случилось за это время.
+                var wait = _publishNotBefore - _now();
+                await Task.Delay(wait > TimeSpan.FromSeconds(3) ? wait : TimeSpan.FromSeconds(3), cts.Token).ConfigureAwait(false);
                 await PublishForFriendsAsync(cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)

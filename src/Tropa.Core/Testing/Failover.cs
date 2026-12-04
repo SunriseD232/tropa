@@ -8,8 +8,9 @@ namespace Tropa.Core.Testing;
 
 /// <summary>
 /// Выбор резервного сервера (ADR-075). Резерв нужен на случай, когда выбранный сервер перестал отвечать, поэтому
-/// важнее всего, чтобы он не «умер» вместе с ним: сервер на том же адресе не берём вовсе, на том же /24 или в том же
-/// домене второго уровня — только если других нет. При прочих равных — другой протокол или транспорт (блокируют
+/// важнее всего, чтобы он не «умер» вместе с ним: сервер на том же адресе — только если других нет совсем (у
+/// провайдеров с одним входом-relay и разными выходами на портах других и не бывает, ADR-076), на том же /24 или
+/// в том же домене второго уровня — раньше него. При прочих равных — другой протокол или транспорт (блокируют
 /// обычно что-то одно), потом меньшая задержка.
 /// </summary>
 public static class StandbyPicker
@@ -29,11 +30,12 @@ public static class StandbyPicker
             return p;
 
         var scored = list
-            .Where(c => exclude?.Contains(c.Profile.Id) != true && c.Result is not null && !SameHost(active, c.Profile))
+            .Where(c => exclude?.Contains(c.Profile.Id) != true && c.Result is not null)
             .Select(c => (c.Profile, Status: ServerHealth.Classify(c.Result), Fresh: now - c.Result!.At < ServerHealth.ResultLifetime,
                 Delay: c.Result.DelayMs ?? int.MaxValue, Rank: DiversityRank(active, c.Profile)))
             .Where(c => c.Status is HealthStatus.Working or HealthStatus.Slow)
-            .OrderBy(c => c.Fresh ? 0 : 1)
+            .OrderBy(c => c.Rank == 3 ? 1 : 0)
+            .ThenBy(c => c.Fresh ? 0 : 1)
             .ThenBy(c => c.Status == HealthStatus.Working ? 0 : 1)
             .ThenBy(c => c.Rank)
             .ThenBy(c => c.Delay)
@@ -48,11 +50,16 @@ public static class StandbyPicker
         return ProfileCompat.Issues(p).Count == 0 && !(CorePlan.XrayRefuses(p) && p.Transport.Type == TransportType.Xhttp);
     }
 
-    /// <summary>0 — другая сеть и другой протокол или транспорт, 1 — другая сеть, 2 — та же сеть (/24 или домен второго уровня).</summary>
+    /// <summary>
+    /// 0 — другая сеть и другой протокол или транспорт, 1 — другая сеть, 2 — та же сеть (/24 или домен второго уровня),
+    /// 3 — тот же адрес (другой порт: например, один relay и разные выходы).
+    /// </summary>
     public static int DiversityRank(Profile active, Profile candidate)
     {
         ArgumentNullException.ThrowIfNull(active);
         ArgumentNullException.ThrowIfNull(candidate);
+        if (SameHost(active, candidate))
+            return 3;
         if (Network(active.Address) == Network(candidate.Address))
             return 2;
         return active.Protocol != candidate.Protocol || active.Transport.Type != candidate.Transport.Type ? 0 : 1;

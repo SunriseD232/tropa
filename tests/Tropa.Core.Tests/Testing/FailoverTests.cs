@@ -25,7 +25,7 @@ public sealed class FailoverTests
     }
 
     [Fact]
-    public void Picks_fastest_on_another_network_and_never_the_same_host()
+    public void Picks_fastest_on_another_network_and_the_same_host_last()
     {
         var active = Vless("1.2.3.4", "A");
         var sameHost = Vless("1.2.3.4", "A2");
@@ -37,9 +37,11 @@ public sealed class FailoverTests
         var pick = StandbyPicker.Pick(active, [(sameHost, R(10)), (sameNet, R(20)), (other, R(80)), (otherProto, R(120))], null, Now);
         Assert.Equal(otherProto.Id, pick?.Id);
 
-        // Только тот же адрес — резерва нет; та же сеть — лучше, чем ничего.
-        Assert.Null(StandbyPicker.Pick(active, [(sameHost, R(10))], null, Now));
+        // Та же сеть лучше того же адреса; тот же адрес (relay с выходами на разных портах) — лучше, чем ничего (ADR-076),
+        // даже если его проверка свежая, а у другой сети — старая.
         Assert.Equal(sameNet.Id, StandbyPicker.Pick(active, [(sameHost, R(10)), (sameNet, R(20))], null, Now)?.Id);
+        Assert.Equal(other.Id, StandbyPicker.Pick(active, [(sameHost, R(10)), (other, R(20, TimeSpan.FromHours(5)))], null, Now)?.Id);
+        Assert.Equal(sameHost.Id, StandbyPicker.Pick(active, [(sameHost, R(10)), (other, R(null))], null, Now)?.Id);
     }
 
     [Fact]

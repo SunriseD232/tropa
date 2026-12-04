@@ -923,6 +923,13 @@ public static class SingBoxConfigBuilder
 
         AddServerRoute(ctx, rules, Resolve);
 
+        // Нет IPv6 у провайдера (ADR-074), а IPv6 не заблокирован: DNS уже отвечает только IPv4, но программы со
+        // своим DNS (браузеры с DoH) всё равно идут на IPv6-адреса — у адаптера Тропы IPv6 есть. Всё, что не подошло
+        // ни одному пункту и ушло бы напрямую, сразу отклоняем: программа переходит на IPv4, а ядро не засыпает журнал
+        // «сеть недоступна» (журнал 2026-12-04, ADR-076). Через сервер IPv6 по-прежнему можно.
+        if (final == DirectTag && !ctx.Input.HostIpv6 && !s.General.Ipv6Block)
+            rules.Push(new JsonObject { ["ip_version"] = 6, ["action"] = "reject" });
+
         var route = new JsonObject
         {
             ["rule_set"] = BuildRuleSets(ctx),
