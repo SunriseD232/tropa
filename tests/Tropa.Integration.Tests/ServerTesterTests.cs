@@ -331,4 +331,82 @@ public sealed class ServerTesterTests : IAsyncLifetime
         Assert.Equal(HealthStatus.Frozen, ServerHealth.Classify(engine.State.Profiles.Single(p => p.Profile.Id == a).LastTest));
         await engine.DisconnectAsync();
     }
+
+    /// <summary>
+    /// Резервный сервер (ADR-075): выбранный сервер A — отдельный процесс sing-box, его убиваем посреди подключения.
+    /// Тропа должна сама перейти на резерв B через Clash API, не меняя выбранный сервер и не переподключаясь.
+    /// </summary>
+    [Fact]
+    public async Task Failover_switches_to_standby_when_active_server_dies()
+    {
+        if (_server is null)
+            Assert.Skip("Ядра не скачаны");
+        var ct = TestContext.Current.CancellationToken;
+
+        var portA = FreeTcpPort();
+        var cfgA = Path.Combine(_work.FullName, "server-a.json");
+        await File.WriteAllTextAsync(cfgA, $$"""
+        { "log": { "level": "warn" },
+          "inbounds": [ { "type": "vless", "listen": "127.0.0.1", "listen_port": {{portA}}, "users": [ { "uuid": "{{Uuid}}" } ] } ],
+          "outbounds": [ { "type": "direct" } ] }
+        """, ct);
+        var psi = new ProcessStartInfo(Path.Combine(Cores.CoresDirectory, "sing-box.exe")) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "run", "-c", cfgA })
+            psi.ArgumentList.Add(arg);
+        using var serverA = Process.Start(psi)!;
+        try
+        {
+            await Task.Delay(1000, ct);
+            var proxy = new FakeProxyStore();
+            await using var engine = TropaEngine.Open(
+                new EnginePaths(Path.Combine(_work.FullName, "fr"), Path.Combine(_work.FullName, "fl")), proxy, Cores);
+            engine.FailoverIntervalsOverride = (TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(1));
+            var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            engine.Log += (_, line) => log.Enqueue(line);
+            await engine.ImportTextAsync(
+                $"vless://{Uuid}@127.0.0.1:{portA}?security=none#A\nvless://{Uuid2}@127.0.0.1:{_serverPort}?security=none#B", null, ct);
+            var a = engine.State.Profiles.Single(p => p.Profile.Name == "A").Profile.Id;
+            var b = engine.State.Profiles.Single(p => p.Profile.Name == "B").Profile.Id;
+            // Оба на 127.0.0.1 — сам Тропа такой резерв не взяла бы (тот же адрес), поэтому закрепляем B.
+            var s = Settings();
+            engine.UpdateSettings(_ => s with
+            {
+                Connection = s.Connection with { SocksPort = FreeTcpPort(), Failover = FailoverMode.OnOutage, FailoverServerId = b },
+            });
+
+            await engine.SetActiveAsync(a, ct);
+            await engine.ConnectAsync(ct);
+            Assert.True(engine.Status.State == ConnectionState.Connected, engine.Status.Message);
+            Assert.Equal(b, engine.StandbyServer?.Id);
+            Assert.False(engine.OnStandby);
+
+            // Пока A жив, Тропа никуда не уходит.
+            await Task.Delay(3000, ct);
+            Assert.False(engine.OnStandby, engine.Status.Message);
+
+            serverA.Kill();
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+            while (!engine.OnStandby && DateTime.UtcNow < deadline)
+                await Task.Delay(100, ct);
+
+            Assert.True(engine.OnStandby, engine.Status.Message + Environment.NewLine + string.Join(Environment.NewLine, log.TakeLast(40)));
+            Assert.True(engine.Status.State == ConnectionState.Connected, engine.Status.Message);
+            Assert.Contains("перешла на резервный «B»", engine.Status.Message, StringComparison.Ordinal);
+            // Выбранный сервер не меняется (ADR-075).
+            Assert.Equal(a, engine.State.ActiveProfileId);
+
+            // Обратно на мёртвый A Тропа сама не уходит.
+            await Task.Delay(3000, ct);
+            Assert.True(engine.OnStandby, engine.Status.Message);
+
+            await engine.DisconnectAsync();
+            Assert.False(engine.OnStandby);
+            Assert.Null(engine.StandbyServer);
+        }
+        finally
+        {
+            if (!serverA.HasExited)
+                serverA.Kill();
+        }
+    }
 }

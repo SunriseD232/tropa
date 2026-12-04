@@ -68,6 +68,8 @@ public static class Ev
     public const string StaleProxyDisabled = "2.12";
     public const string ServiceWait = "2.13";
     public const string BlockingChanged = "2.14";
+    public const string Failover = "2.15";
+    public const string FailoverStuck = "2.16";
 
     // 3 — окружение: сеть, другие VPN
     public const string ForeignVpn = "3.1";
@@ -137,6 +139,8 @@ public static class Ev
         (StaleProxyDisabled, "Выключен оставшийся системный прокси Тропы"),
         (ServiceWait, "Ожидание запуска службы"),
         (BlockingChanged, "Служба держит/сняла блокировку"),
+        (Failover, "Резервный сервер: переход"),
+        (FailoverStuck, "Резервный сервер: перейти не на что"),
         (ForeignVpn, "Работает другой VPN или клиент обхода"),
         (NetworkChanged, "Сменилась сеть"),
         (WokeUp, "Компьютер проснулся"),

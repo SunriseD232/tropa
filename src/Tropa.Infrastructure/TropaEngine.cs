@@ -87,6 +87,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
         State = loaded.State;
         StartupWarning = loaded.Warning;
         Log += (_, line) => Remember(line);
+        Log += (_, line) => OnLogForFailover(line);
         InitTelemetry(telemetry);
     }
 
@@ -1367,6 +1368,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
                 ("connectedMin", Status.Since is { } since ? ((long)(_now() - since).TotalMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
             SetStatus(new ConnectionStatus(ConnectionState.Disconnecting));
             await StopCoreAsync().ConfigureAwait(false);
+            ForgetFailover();
             SetStatus(new ConnectionStatus(ConnectionState.Disconnected));
         }
         finally
@@ -1469,7 +1471,16 @@ public sealed partial class TropaEngine : IAsyncDisposable
         int? exitProbePort = !effective.General.HideExitRegion ? ServerTester.FreePort() : null;
         // Гибрид (docs/05-config-generation.md, §1): серверы с XHTTP и те, кому выбрано ядро Xray.
         var allProfiles = State.Profiles.Select(p => p.Profile).ToList();
-        var plan = CorePlan.Make(settings, UsedProfiles(active, allProfiles, effective), CoreFor);
+        var (standby, startOnStandby) = ChooseStandby(active, effective);
+        var failoverProbes = new FailoverProbePorts(ServerTester.FreePort(), ServerTester.FreePort(), ServerTester.FreePort());
+        var used = UsedProfiles(active, allProfiles, effective);
+        if (standby is not null)
+        {
+            // Резерв и звено его цепочки — тоже в конфиг: XHTTP-резерву нужен Xray (ADR-075).
+            used.AddRange(UsedProfiles(standby, allProfiles, effective with { Routing = new RoutingSettings() }).Where(p => used.All(u => u.Id != p.Id)));
+        }
+
+        var plan = CorePlan.Make(settings, used, CoreFor);
         _lastPlanNeedsXray = plan.NeedsXray;
         string? xrayConfig = null;
         var xrayPorts = new Dictionary<Guid, int>();
@@ -1499,6 +1510,9 @@ public sealed partial class TropaEngine : IAsyncDisposable
             XrayPath = service?.XrayPath ?? CoreProcess.ExecutablePath(_locations, "xray"),
             ExitProbePort = exitProbePort,
             HostIpv6 = HostHasIpv6Safe(),
+            Standby = standby,
+            StartOnStandby = startOnStandby,
+            FailoverProbes = failoverProbes,
         });
         var xrayReadiness = xrayPorts.Values.FirstOrDefault();
 
@@ -1555,6 +1569,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
         _ = MonitorAsync(active.Id, _trafficCts.Token);
         _ = MeasureUdpAsync(new ClashApi(clashPort, clashSecret), active.Protocol, _trafficCts.Token);
         _ = LearnGamesAsync(new ClashApi(clashPort, clashSecret), _trafficCts.Token);
+        StartFailover(new ClashApi(clashPort, clashSecret), active, standby, startOnStandby, effective.Connection.Failover, effective.Connection.TestUrl, failoverProbes, _trafficCts.Token);
         if (exitProbePort is { } probe)
             _ = WatchExitRegionAsync(probe, _trafficCts.Token);
     }

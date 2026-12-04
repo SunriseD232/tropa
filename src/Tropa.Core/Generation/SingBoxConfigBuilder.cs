@@ -54,7 +54,25 @@ public sealed record SingBoxInput
     /// IPv4 даже без блокировки IPv6: иначе прямые соединения по IPv6 падают «сеть недоступна» (ADR-074).
     /// </summary>
     public bool HostIpv6 { get; init; } = true;
+
+    /// <summary>
+    /// Резервный сервер (ADR-075). Есть — «proxy» становится группой selector из выбранного и резервного, и Тропа
+    /// переключает её через Clash API без перезапуска ядра. null — только выбранный сервер, как раньше.
+    /// </summary>
+    public Profile? Standby { get; init; }
+
+    /// <summary>Группа начинает с резерва: в этом подключении Тропа уже перешла на него, а ядро перезапускается (смена сети, настройки).</summary>
+    public bool StartOnStandby { get; init; }
+
+    /// <summary>
+    /// Порты служебных входов проверки (ADR-075, только 127.0.0.1, с паролем LocalAuth): всё, что пришло в вход,
+    /// идёт строго через выбранный сервер, резерв или напрямую — мимо группы и правил. Нужны, только когда есть резерв.
+    /// </summary>
+    public FailoverProbePorts? FailoverProbes { get; init; }
 }
+
+/// <summary>Порты входов проверки резерва: через выбранный сервер, через резервный и напрямую.</summary>
+public sealed record FailoverProbePorts(int Main, int Standby, int Direct);
 
 /// <summary>
 /// Генератор конфига sing-box (docs/05-config-generation.md). Схема сверяется с закреплённой
@@ -63,11 +81,20 @@ public sealed record SingBoxInput
 public static class SingBoxConfigBuilder
 {
     public const string ProxyTag = "proxy";
+
+    /// <summary>Тег outbound конкретного сервера (правила «через сервер», цепочки, группа с резервом).</summary>
+    public static string ServerTag(Guid id) => "srv-" + id.ToString("N")[..8];
     public const string DirectTag = "direct";
     public const string TunInboundTag = "tun-in";
     public const string MixedInboundTag = "mixed-in";
     public const string LanInboundTag = "lan-in";
     public const string ExitProbeInboundTag = "exit-probe-in";
+
+    public const string ProbeMainInboundTag = "probe-main-in";
+
+    public const string ProbeStandbyInboundTag = "probe-standby-in";
+
+    public const string ProbeDirectInboundTag = "probe-direct-in";
 
     /// <summary>
     /// Файл кэша sing-box в рабочем каталоге ядра: записи fakeip «домен ↔ адрес». Переживает
@@ -256,7 +283,7 @@ public static class SingBoxConfigBuilder
         {
             if (!ServerTags.TryGetValue(p.Id, out var tag))
             {
-                tag = "srv-" + p.Id.ToString("N")[..8];
+                tag = ServerTag(p.Id);
                 ServerTags[p.Id] = tag;
             }
 
@@ -494,8 +521,25 @@ public static class SingBoxConfigBuilder
             });
         }
 
+        if (HasStandby(ctx) && ctx.Input.FailoverProbes is { } probes)
+        {
+            foreach (var (tag, port) in new[] { (ProbeMainInboundTag, probes.Main), (ProbeStandbyInboundTag, probes.Standby), (ProbeDirectInboundTag, probes.Direct) })
+            {
+                inbounds.Push(new JsonObject
+                {
+                    ["type"] = "mixed",
+                    ["tag"] = tag,
+                    ["listen"] = "127.0.0.1",
+                    ["listen_port"] = port,
+                    ["users"] = Users(ctx),
+                });
+            }
+        }
+
         return inbounds;
     }
+
+    private static bool HasStandby(Context ctx) => ctx.Input.Standby is { } sb && sb.Id != ctx.Input.Active.Id;
 
     private static JsonArray Users(Context ctx)
     {
@@ -520,13 +564,35 @@ public static class SingBoxConfigBuilder
             outbounds.Push(Outbound(ctx, p, ctx.TagFor(p)));
         }
 
-        // Только выбранный сервер: авто-выбор убран, балансировкой занимается провайдер на своей стороне (ADR-047).
+        // Выбранный сервер: авто-выбора нет, балансировкой занимается провайдер на своей стороне (ADR-047).
         var active = ctx.Input.Active;
-        if (active.ChainVia is { } via)
-            AddServer(ctx.FindProfile(via));
-        added.Add(active.Id);
-        ctx.ServerTags[active.Id] = ProxyTag;
-        outbounds.Insert(0, Outbound(ctx, active, ProxyTag));
+        if (HasStandby(ctx))
+        {
+            var standby = ctx.Input.Standby!;
+            // Резерв (ADR-075): оба сервера под своими тегами, «proxy» — группа, которую переключает Тропа.
+            // interrupt_exist_connections: соединения через сервер, с которого ушли, рвутся сразу — иначе программы
+            // минутами ждут ответа от сервера, который уже не ответит.
+            AddServer(active);
+            AddServer(standby);
+            var a = ctx.TagFor(active);
+            var b = ctx.TagFor(standby);
+            outbounds.Insert(0, new JsonObject
+            {
+                ["type"] = "selector",
+                ["tag"] = ProxyTag,
+                ["outbounds"] = StrArray([a, b]),
+                ["default"] = ctx.Input.StartOnStandby ? b : a,
+                ["interrupt_exist_connections"] = true,
+            });
+        }
+        else
+        {
+            if (active.ChainVia is { } via)
+                AddServer(ctx.FindProfile(via));
+            added.Add(active.Id);
+            ctx.ServerTags[active.Id] = ProxyTag;
+            outbounds.Insert(0, Outbound(ctx, active, ProxyTag));
+        }
 
         // Серверы, на которые ссылаются правила и списки «через конкретный сервер» (ADR-067).
         // Удалённый сервер не ломает подключение: такой пункт идёт через выбранный (Route).
@@ -748,6 +814,14 @@ public static class SingBoxConfigBuilder
         // Проверка страны выхода — первым правилом: маршрут «только заблокированное» отправил бы её напрямую.
         if (ctx.Input.ExitProbePort is not null)
             rules.Push(new JsonObject { ["inbound"] = StrArray([ExitProbeInboundTag]), ["action"] = "route", ["outbound"] = ProxyTag });
+
+        // Проверки резерва (ADR-075) — тоже первыми: каждая идёт строго через свой выход.
+        if (HasStandby(ctx) && ctx.Input.FailoverProbes is not null)
+        {
+            rules.Push(new JsonObject { ["inbound"] = StrArray([ProbeMainInboundTag]), ["action"] = "route", ["outbound"] = ctx.TagFor(ctx.Input.Active) });
+            rules.Push(new JsonObject { ["inbound"] = StrArray([ProbeStandbyInboundTag]), ["action"] = "route", ["outbound"] = ctx.TagFor(ctx.Input.Standby!) });
+            rules.Push(new JsonObject { ["inbound"] = StrArray([ProbeDirectInboundTag]), ["action"] = "route", ["outbound"] = DirectTag });
+        }
 
         if (s.Dns.Sniffing)
         {

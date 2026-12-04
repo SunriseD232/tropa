@@ -113,6 +113,26 @@ public sealed class SingBoxGoldenTests
         ["05-chain-relay"] = () => Input(Defaults, Reality with { ChainVia = Relay.Id }, profiles: [Reality, Relay]),
         ["16-server-fragment"] = () => Input(Defaults with { Dpi = Defaults.Dpi with { ServerFragment = true } }, Reality with { ChainVia = Relay.Id }, profiles: [Reality, Relay]),
 
+        // Резервный сервер (ADR-075): «proxy» — selector из выбранного и резерва; резерв на XHTTP идёт через Xray.
+        ["17-failover-standby-xray"] = () => Input(Defaults with { Connection = Defaults.Connection with { Failover = FailoverMode.OnOutage } },
+            Reality, profiles: [Reality, Xhttp]) with
+        {
+            Standby = Xhttp,
+            FailoverProbes = new FailoverProbePorts(19301, 19302, 19303),
+            XrayPorts = new Dictionary<Guid, int> { [Xhttp.Id] = 31200 },
+            XrayAuth = XrayAuth,
+            XrayPath = @"C:\Program Files\Tropa\cores\xray.exe",
+        },
+
+        // Уже перешли на резерв (Hysteria2), ядро перезапускается — группа начинает с него; выбранный — цепочка.
+        ["18-failover-on-standby-chain"] = () => Input(Defaults with { Connection = Defaults.Connection with { Failover = FailoverMode.OnOutageOrLag } },
+            Reality with { ChainVia = Relay.Id }, profiles: [Reality, Relay, Hy2]) with
+            {
+                Standby = Hy2,
+                StartOnStandby = true,
+                FailoverProbes = new FailoverProbePorts(19301, 19302, 19303),
+            },
+
 
         ["07-udp-direct-no-quic-block"] = () => Input(
             Defaults with

@@ -113,6 +113,8 @@
 | udpTestOn | bool | true |
 | stunServer | host:port | stun.l.google.com:19302 |
 | parallel | 2/5/10 | 5 |
+| failover (`Connection.Failover`) | Off / OnOutage / OnOutageOrLag — резервный сервер в группе selector, переход через Clash API без перезапуска ядра (ADR-075) | Off |
+| failoverServer (`Connection.FailoverServerId`) | null = автоматически (StandbyPicker) или Id сервера; недоступно, когда резерв выключен | null |
 
 ### DNS
 | Ключ | Тип | По умолчанию |

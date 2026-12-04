@@ -89,7 +89,20 @@ public sealed record ConnectionSettings
     public bool UdpTestOn { get; init; } = true;
     public string StunServer { get; init; } = "stun.l.google.com:19302";
     public int Parallel { get; init; } = 5;
+
+    /// <summary>
+    /// Резервный сервер (ADR-075): второй сервер стоит в конфиге рядом с выбранным и проверяется; если выбранный
+    /// перестал отвечать (или, в режиме <see cref="FailoverMode.OnOutageOrLag"/>, долго тормозит), подключение
+    /// переходит на резерв без перезапуска ядра. В settings.json до 0.1.35 поля нет — читается Off.
+    /// </summary>
+    public FailoverMode Failover { get; init; }
+
+    /// <summary>Закреплённый резервный сервер. null — Тропа выбирает сама (самый быстрый из проверенных, на другом адресе).</summary>
+    public Guid? FailoverServerId { get; init; }
 }
+
+/// <summary>Когда переходить на резервный сервер (ADR-075). Off — резерва нет, как до 0.1.35.</summary>
+public enum FailoverMode { Off, OnOutage, OnOutageOrLag }
 
 public sealed record DnsSettings
 {

@@ -86,14 +86,22 @@ internal sealed partial class ToggleRow(string title, string infoKey, Func<AppSe
 }
 
 internal sealed partial class ChoiceRow(string title, string infoKey, IReadOnlyList<string> options, Func<AppSettings, int> get,
-    Func<AppSettings, int, AppSettings> set, string? compatKey = null, string? hint = null) : SettingRow(title, infoKey, compatKey, hint)
+    Func<AppSettings, int, AppSettings> set, string? compatKey = null, string? hint = null, Func<IReadOnlyList<string>>? liveOptions = null)
+    : SettingRow(title, infoKey, compatKey, hint)
 {
-    public IReadOnlyList<string> Options { get; } = options;
+    /// <summary>Варианты. С <c>liveOptions</c> (например, список серверов) обновляются при каждой загрузке — до выбора индекса.</summary>
+    [ObservableProperty]
+    public partial IReadOnlyList<string> Options { get; set; } = options;
 
     [ObservableProperty]
     public partial int Index { get; set; }
 
-    protected override void OnLoad(AppSettings settings) => Index = Math.Clamp(get(settings), 0, Options.Count - 1);
+    protected override void OnLoad(AppSettings settings)
+    {
+        if (liveOptions is not null)
+            Options = liveOptions();
+        Index = Math.Clamp(get(settings), 0, Options.Count - 1);
+    }
 
     partial void OnIndexChanged(int value)
     {

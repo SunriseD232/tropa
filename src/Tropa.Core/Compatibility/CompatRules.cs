@@ -45,6 +45,7 @@ public static class CompatRules
             s => s with { General = s.General with { LocalPass = false } }),
         new("lanPort", (s, _) => !s.Connection.LanAllow, "включите подключения из локальной сети"),
         new("stunServer", (s, _) => !s.Connection.UdpTestOn, "включите проверку UDP"),
+        new("failoverServer", (s, _) => s.Connection.Failover == FailoverMode.Off, "включите резервный сервер"),
         new("routeOnly", (s, _) => !s.Dns.Sniffing, "включите определение домена",
             s => s with { Dns = s.Dns with { RouteOnly = false } }),
         new("sniffProto", (s, _) => !s.Dns.Sniffing, "определение домена выключено в разделе DNS",
