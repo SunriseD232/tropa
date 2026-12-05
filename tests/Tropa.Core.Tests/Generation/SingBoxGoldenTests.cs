@@ -438,6 +438,32 @@ public sealed class SingBoxGoldenTests
             Assert.Equal((string?)rule["tag"], (string?)rules[i + 1]["match_response"]);
     }
 
+    // ADR-079: Xray узнаёт адрес сервера через DNS Windows, перехваченный Тропой. Без правила «→ local» домен сервера
+    // спрашивался у удалённого DNS через тот же Xray — по кругу; VLESS через Xray работал только с FakeIP (luwr, Bitvis).
+    [Theory]
+    [InlineData(CaptureMode.Tun, true)]
+    [InlineData(CaptureMode.SystemProxy, false)]
+    public void Xray_server_domain_is_resolved_by_local_dns_in_tun(CaptureMode mode, bool expected)
+    {
+        var s = new AppSettings();
+        s = s with { Connection = s.Connection with { Mode = mode } };
+        var input = Input(s, Xhttp, profiles: [Xhttp, Reality]) with
+        {
+            XrayPorts = new Dictionary<Guid, int> { [Xhttp.Id] = 31200 },
+            XrayAuth = XrayAuth,
+            XrayPath = @"C:\Program Files\Tropa\cores\xray.exe",
+        };
+        var rules = System.Text.Json.Nodes.JsonNode.Parse(SingBoxConfigBuilder.Build(input))!["dns"]!["rules"]!.AsArray().Select(r => r!.AsObject()).ToList();
+        var index = rules.FindIndex(r => r["domain"] is { } d && d.AsArray().Any(x => (string?)x == "de.example.com"));
+        Assert.Equal(expected, index >= 0);
+        if (index >= 0)
+        {
+            Assert.Equal("local", (string?)rules[index]["server"]);
+            // Раньше любых правил с условными адресами и удалённым DNS.
+            Assert.True(index < rules.FindIndex(r => (string?)r["server"] == "fake" || (string?)r["action"] == "evaluate"));
+        }
+    }
+
     [Fact]
     public void Quic_is_sniffed_by_default() =>
         Assert.Contains("\"quic\"", SingBoxConfigBuilder.Build(Input(new AppSettings(), Reality)), StringComparison.Ordinal);

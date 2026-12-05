@@ -319,6 +319,32 @@ public static class SingBoxConfigBuilder
             rules.Push(new JsonObject { ["domain"] = StrArray(hosts.Select(h => h.Domain)), ["server"] = "hosts" });
         }
 
+        // Адреса серверов, которые обслуживает Xray (гибрид), в режиме TUN (ADR-079). Xray узнаёт адрес сервера
+        // через DNS Windows, а он перехвачен Тропой: без этого правила домен сервера спрашивался у удалённого DNS
+        // через сервер, то есть через тот же Xray, — по кругу, и VLESS через Xray не работал совсем. С полным
+        // FakeIP домен получал условный адрес, поэтому «работало только с FakeIP» (luwr). Ядро sing-box своим
+        // серверам и так спрашивает локальный DNS (domain_resolver).
+        if (ctx.Tun && s.Dns.DnsHijack && ctx.Input.XrayPorts.Count > 0)
+        {
+            var xrayHosts = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddHost(Profile p, int depth)
+            {
+                if (!System.Net.IPAddress.TryParse(p.Address.Trim('[', ']'), out _) && p.Address.Length > 0)
+                    xrayHosts.Add(p.Address);
+                if (depth < 8 && p.ChainVia is { } via && ctx.TryFindProfile(via) is { } hop)
+                    AddHost(hop, depth + 1);
+            }
+
+            foreach (var id in ctx.Input.XrayPorts.Keys)
+            {
+                if (ctx.TryFindProfile(id) is { } p)
+                    AddHost(p, 0);
+            }
+
+            if (xrayHosts.Count > 0)
+                rules.Push(new JsonObject { ["domain"] = StrArray(xrayHosts), ["server"] = "local" });
+        }
+
         // Игры на автонастройке (ADR-065): их домены и серверы Xbox/Teredo получают настоящие адреса,
         // а не FakeIP — проверка региона, подбор игроков и квалификация Teredo с условными адресами не проходят.
         var gameDomains = GameDefaults.RealDnsDomains(s.Games);

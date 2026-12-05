@@ -37,6 +37,12 @@
     ],
     "rules": [
       {
+        "domain": [
+          "de.example.com"
+        ],
+        "server": "local"
+      },
+      {
         "rule_set": [
           "ru-services",
           "geosite-category-gov-ru",
