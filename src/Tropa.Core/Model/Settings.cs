@@ -123,6 +123,14 @@ public sealed record DnsSettings
 
     public const int CurrentFakeipDefaultRev = 1;
 
+    /// <summary>
+    /// FakeIP только для заблокированного (ADR-077): условные адреса получают домены из наборов заблокированного
+    /// и ИИ-сервисов, остальные — настоящие. Без этого голос Discord и QUIC браузеров к заблокированным сайтам
+    /// идут без домена и при маршруте «Только заблокированное» уходят напрямую. Действует, когда <see cref="Fakeip"/>
+    /// выключен. В settings.json до 0.1.36 поля нет — читается true.
+    /// </summary>
+    public bool FakeipBlocked { get; init; } = true;
+
     public bool Sniffing { get; init; } = true;
     public bool RouteOnly { get; init; }
     public bool DnsHijack { get; init; } = true;
@@ -203,7 +211,19 @@ public sealed record ExpertSettings
 {
     public bool SniffHttp { get; init; } = true;
     public bool SniffTls { get; init; } = true;
-    public bool SniffQuic { get; init; }
+    /// <summary>
+    /// Определение домена в QUIC. С ADR-078 включено по умолчанию, как в v2rayN: QUIC браузеров (YouTube, Google) без него
+    /// шёл без домена мимо правил по сайтам.
+    /// </summary>
+    public bool SniffQuic { get; init; } = true;
+
+    /// <summary>
+    /// Ревизия значения по умолчанию у <see cref="SniffQuic"/> (ADR-078). В settings.json до 0.1.36 поля нет — читается 0,
+    /// и <see cref="SettingsMigrations"/> один раз включает определение QUIC, выключенное тогда по умолчанию.
+    /// </summary>
+    public int SniffQuicDefaultRev { get; init; } = CurrentSniffQuicDefaultRev;
+
+    public const int CurrentSniffQuicDefaultRev = 1;
     public DomainStrategy DomainStrategy { get; init; } = DomainStrategy.IpIfNonMatch;
     public CoreLogLevel LogLevel { get; init; } = CoreLogLevel.Warning;
     public bool Template { get; init; }

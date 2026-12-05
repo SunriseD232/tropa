@@ -73,7 +73,7 @@
 | autoconnect | bool | true |
 | startMin | bool | true |
 | waitNet | bool | true (до 30 с) |
-| reconnect | bool | true |
+| reconnect | bool | true (ADR-078: при живом туннеле — без перезапуска ядра) |
 | killSwitch | bool | false |
 | ipv6Block | bool | true |
 | localPass | bool | true |
@@ -119,10 +119,11 @@
 ### DNS
 | Ключ | Тип | По умолчанию |
 |---|---|---|
-| remoteDns | URL DoH | https://1.1.1.1/dns-query |
+| remoteDns | URL DoH | https://1.1.1.1/dns-query; запасные через сервер — https://8.8.8.8/dns-query, tls://9.9.9.9 (ADR-078) |
 | localDns | адрес | 77.88.8.8 |
 | localDnsRule | ru/direct/none | ru |
-| fakeip | bool | false (ADR-073; старые настройки переводятся один раз) |
+| fakeipBlocked | bool | true (ADR-077): условные адреса только у заблокированного и ИИ-сервисов; только TUN, перехват DNS, маршрут «Только заблокированное» / «Всё, кроме российского»; не действует при fakeip |
+| fakeip | bool (FakeIP для всех доменов) | false (ADR-073; старые настройки переводятся один раз) |
 | sniffing | bool | true |
 | routeOnly | bool | false |
 | dnsHijack | bool | true |
@@ -172,7 +173,7 @@
 Состояние (номер установки — первые 8 символов id, сколько ждёт отправки, итог последней отправки) и кнопка «Отправить сейчас». Классификатор событий — `Tropa.Core/Telemetry` (`Ev`, `NetLogClassifier`), расшифровка для сервера — `tools/tropa-telemetry-codes.json`.
 
 ### Для экспертов
-Сгенерированный конфиг (только чтение, секреты скрыты), `sniffHttp/Tls/Quic`, `domainStrategy` (AsIs/IPIfNonMatch/IPOnDemand, по умолчанию IPIfNonMatch), `logLevel` (warning/info/debug, debug выключается через 30 мин), `template` + `templateText` (белый список, `02-security.md`), «Сбросить экспертные настройки».
+Сгенерированный конфиг (только чтение, секреты скрыты), `sniffHttp/Tls/Quic` (все включены; QUIC — с ADR-078, старые настройки переводятся один раз), `domainStrategy` (AsIs/IPIfNonMatch/IPOnDemand, по умолчанию IPIfNonMatch), `logLevel` (warning/info/debug, debug выключается через 30 мин), `template` + `templateText` (белый список, `02-security.md`), «Сбросить экспертные настройки».
 
 ## 6. Окна
 - **Добавить серверы:** вкладки «Подписка по URL», «Вставить ссылки», «QR-код» (с экрана / из картинки), «Файл». Предпросмотр: найдено N, ошибки построчно, остаток и срок подписки, предупреждения (без шифрования, allowInsecure, несовместимые параметры).

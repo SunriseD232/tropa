@@ -99,6 +99,28 @@ public sealed class StorageTests : IDisposable
     [Fact]
     public void New_settings_have_fakeip_off() => Assert.False(new AppSettings().Dns.Fakeip);
 
+    /// <summary>ADR-078: определение QUIC, выключенное по старому умолчанию, включается один раз; выключенное потом — остаётся.</summary>
+    [Fact]
+    public void Sniff_quic_from_older_version_is_turned_on_once()
+    {
+        var store = new StateStore(_dir.FullName);
+        var state = SampleState();
+        store.Save(state with { Settings = state.Settings with { Expert = state.Settings.Expert with { SniffQuic = false } } }, store.Load().Secrets, Now);
+        var text = File.ReadAllText(store.SettingsPath);
+        var cut = System.Text.RegularExpressions.Regex.Replace(text, @",\s*""sniffQuicDefaultRev""\s*:\s*\d+", "");
+        Assert.NotEqual(text, cut);
+        Assert.Contains("\"sniffQuic\": false", cut, StringComparison.Ordinal);
+        File.WriteAllText(store.SettingsPath, cut);
+
+        var migrated = new StateStore(_dir.FullName).Load().State;
+        Assert.True(migrated.Settings.Expert.SniffQuic);
+        Assert.Equal(ExpertSettings.CurrentSniffQuicDefaultRev, migrated.Settings.Expert.SniffQuicDefaultRev);
+
+        var mine = migrated with { Settings = migrated.Settings with { Expert = migrated.Settings.Expert with { SniffQuic = false } } };
+        store.Save(mine, store.Load().Secrets, Now);
+        Assert.False(new StateStore(_dir.FullName).Load().State.Settings.Expert.SniffQuic);
+    }
+
     [Fact]
     public void Window_layout_survives_save_and_is_tropa_in_older_settings()
     {

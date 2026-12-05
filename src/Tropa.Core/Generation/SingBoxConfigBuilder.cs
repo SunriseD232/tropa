@@ -142,7 +142,7 @@ public static class SingBoxConfigBuilder
         // Без сохранённых записей fakeip каждое переподключение ломает соединения программ, которые уже
         // получили поддельный адрес: «missing fakeip record» (журнал разработчика, 2026-11-01). Файл
         // без пути — cache.db в рабочем каталоге ядра (-D); при отключении его удаляют (CacheFileName).
-        if (s.Dns.Fakeip)
+        if (s.Dns.Fakeip || s.Dns.FakeipBlocked)
             experimental["cache_file"] = new JsonObject { ["enabled"] = true, ["store_fakeip"] = true };
 
         if (experimental.Count > 0)
@@ -325,6 +325,26 @@ public static class SingBoxConfigBuilder
         if (gameDomains.Count > 0)
             rules.Push(new JsonObject { ["domain_suffix"] = StrArray(gameDomains), ["server"] = "local" });
 
+        // FakeIP только для заблокированного (ADR-077). Голос Discord (UDP без имени) и QUIC браузеров приходят
+        // в ядро без домена, и правила по спискам доменов к ним не применяются: при «Только заблокированное» они
+        // уходили напрямую и не работали. Условный адрес несёт домен — правило «заблокированное → сервер»
+        // срабатывает. Остальные домены получают настоящие адреса, поэтому Steam, обновления Windows и прочее,
+        // из-за чего FakeIP выключен по умолчанию (ADR-073), не задеты. Правило раньше локального DNS:
+        // заблокированный домен в зоне .ru у DNS провайдера могли бы и подменить.
+        var fakeipBlocked = !s.Dns.Fakeip && s.Dns.FakeipBlocked;
+        if (fakeipBlocked)
+        {
+            var blockedDomains = RuleSets.Blocked.Where(t => !RuleSets.IsIpSet(t)).Append(RuleSets.GeositeAiNonCn);
+            var fake = SetsMatch(ctx, blockedDomains);
+            if (fake["type"] is null)
+                fake["query_type"] = StrArray(["A", "AAAA"]);
+            else
+                fake = Logical("and", fake, new JsonObject { ["query_type"] = StrArray(["A", "AAAA"]) });
+            fake["server"] = "fake";
+            fake["rewrite_ttl"] = 1;
+            rules.Push(fake);
+        }
+
         // Домены, которые спрашиваем у локального DNS, почти всегда идут напрямую — через физический
         // адаптер. Без блокировки IPv6 им приходили настоящие IPv6-адреса; Windows видит IPv6 на
         // адаптере Тропы и выбирает их, а у провайдера IPv6 часто нет — «сеть недоступна», yandex.ru
@@ -365,7 +385,10 @@ public static class SingBoxConfigBuilder
             // обновления Windows, проверка сети), получают настоящие адреса — иначе после переподключения
             // они стучатся в забытый условный адрес («missing fakeip record», «серверы с данными недоступны»).
             LocalIpv4Only(() => new JsonObject { ["domain_suffix"] = StrArray(FakeipExclusions.DomainSuffixes) });
+        }
 
+        if (s.Dns.Fakeip || fakeipBlocked)
+        {
             servers.Push(new JsonObject
             {
                 ["type"] = "fakeip",
@@ -374,20 +397,58 @@ public static class SingBoxConfigBuilder
                 ["inet6_range"] = "fc00::/18",
             });
             // TTL 1 с: Windows не держит условный адрес в своём кэше дольше, чем нужно (как rewrite_ttl в v2rayN).
-            rules.Push(new JsonObject { ["query_type"] = StrArray(["A", "AAAA"]), ["server"] = "fake", ["rewrite_ttl"] = 1 });
+            // Только для заблокированного правило «→ fake» уже стоит выше, общего здесь нет.
+            if (s.Dns.Fakeip)
+                rules.Push(new JsonObject { ["query_type"] = StrArray(["A", "AAAA"]), ["server"] = "fake", ["rewrite_ttl"] = 1 });
+        }
+
+        // Запасные удалённые DNS (ADR-078), как в v2rayN: не ответил свой за 4 с — спрашиваем следующий. Все — через
+        // сервер. «evaluate» не завершает разбор правил: нет ответа — идём дальше, есть — «respond» его отдаёт.
+        var remoteTags = new List<string> { "remote" };
+        var primaryHost = DnsHost(s.Dns.RemoteDns);
+        foreach (var fallback in RemoteDnsFallbacks.Where(f => !string.Equals(DnsHost(f), primaryHost, StringComparison.OrdinalIgnoreCase)))
+        {
+            var tag = "remote-" + (remoteTags.Count + 1).ToString(CultureInfo.InvariantCulture);
+            servers.Push(DnsServer(tag, fallback, detour: ProxyTag));
+            remoteTags.Add(tag);
+        }
+
+        for (var i = 0; i < remoteTags.Count - 1; i++)
+        {
+            rules.Push(new JsonObject
+            {
+                ["action"] = "evaluate",
+                ["server"] = remoteTags[i],
+                ["tag"] = remoteTags[i],
+                ["timeout"] = i == 0 ? "4s" : "3s",
+            });
+            rules.Push(new JsonObject { ["match_response"] = remoteTags[i], ["action"] = "respond" });
         }
 
         var dns = new JsonObject
         {
             ["servers"] = servers,
             ["rules"] = rules,
-            ["final"] = "remote",
+            ["final"] = remoteTags[^1],
         };
         if (s.General.Ipv6Block || !ctx.Input.HostIpv6)
             dns["strategy"] = "ipv4_only";
         if (!s.Dns.DnsCache)
             dns["disable_cache"] = true;
         return dns;
+    }
+
+    /// <summary>Запасные удалённые DNS по порядку (ADR-078): Google по DoH и Quad9 по DoT — оба по IP, без своего DNS.</summary>
+    internal static readonly string[] RemoteDnsFallbacks = ["https://8.8.8.8/dns-query", "tls://9.9.9.9"];
+
+    /// <summary>Адрес DNS-сервера без схемы и порта: «https://1.1.1.1/dns-query» → «1.1.1.1».</summary>
+    private static string DnsHost(string address)
+    {
+        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Host.Length > 0)
+            return uri.Host.Trim('[', ']');
+        var host = address.Trim();
+        var colon = host.LastIndexOf(':');
+        return colon > 0 && !host.Contains("::", StringComparison.Ordinal) ? host[..colon] : host;
     }
 
     /// <summary>«https://1.1.1.1/dns-query», «tls://8.8.8.8», «77.88.8.8», «77.88.8.8:53».</summary>

@@ -73,6 +73,12 @@ public sealed partial class TropaEngine : IAsyncDisposable
     private bool _systemProxyApplied;
     private bool _lastPlanNeedsXray;
 
+    /// <summary>
+    /// Служебный вход ядра «через подключение» (тот же, что у проверки страны выхода) и адрес проверки текущего
+    /// подключения: после смены сети или сна Тропа сначала проверяет туннель через него (ADR-078).
+    /// </summary>
+    private (int Port, string Url, bool HostIpv6)? _pathProbe;
+
     private TropaEngine(EnginePaths paths, StateStore store, LoadResult loaded, SystemProxy systemProxy, CoreLocations locations,
         Func<DateTimeOffset> now, Func<CancellationToken, Task<ServiceClient?>> connectService, Func<bool> serviceInstalled, TelemetryConfig telemetry)
     {
@@ -1149,6 +1155,16 @@ public sealed partial class TropaEngine : IAsyncDisposable
                 return;
             }
 
+            // Как v2rayN (ADR-078): ядро само переходит на новый адаптер (auto_detect_interface), а перезапуск
+            // пересоздаёт адаптер туннеля — на Windows 10 это 20–40 с без связи на каждое моргание Wi-Fi
+            // (журнал d3a023a8, 3–5.12). Туннель отвечает — ядро не трогаем.
+            if (await TunnelSurvivesAsync(slept ? "wake" : "network").ConfigureAwait(false))
+            {
+                _networkSignature = NetworkSignature();
+                _lastTick = _now();
+                return;
+            }
+
             Log?.Invoke(this, slept ? "Компьютер проснулся — переподключаюсь." : "Сеть сменилась — переподключаюсь.");
             await ReconnectAsync(slept ? "wake" : "network", CancellationToken.None).ConfigureAwait(false);
             _networkSignature = NetworkSignature();
@@ -1171,6 +1187,64 @@ public sealed partial class TropaEngine : IAsyncDisposable
 
     internal static string WithNoNetworkNote(string? message) =>
         message is null ? NoNetworkNote : message.Contains(NoNetworkNote, StringComparison.Ordinal) ? message : NoNetworkNote + " " + message;
+
+    /// <summary>
+    /// После смены сети или сна: работает ли подключение без перезапуска ядра. Нет — переподключение, как раньше.
+    /// Перезапуск нужен и тогда, когда у компьютера появился или пропал IPv6: от этого зависит конфиг (ADR-074).
+    /// </summary>
+    internal async Task<bool> TunnelSurvivesAsync(string reason)
+    {
+        if (_pathProbe is not { } probe || Status.State != ConnectionState.Connected || _trafficCts is not { } cts)
+            return false;
+        if (HostHasIpv6Safe() != probe.HostIpv6)
+            return false;
+        for (var attempt = 1; attempt <= TunnelProbeAttempts; attempt++)
+        {
+            if (cts.IsCancellationRequested)
+                return false;
+            int? ms;
+            try
+            {
+                ms = await ProbeViaAsync(probe.Port, probe.Url, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                return false; // отключились во время проверки
+            }
+
+            if (ms is { } delay)
+            {
+                if (NoNetwork)
+                {
+                    NoNetwork = false;
+                    SetStatus(Status with { Message = WithoutNoNetworkNote(Status.Message) });
+                }
+
+                Log?.Invoke(this, reason == "wake" ? "Компьютер проснулся — подключение работает." : "Сеть сменилась — подключение работает.");
+                Rec(Ev.TunnelSurvived, ("reason", reason), ("ms", delay.ToString(System.Globalization.CultureInfo.InvariantCulture)), ("attempt", attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                return true;
+            }
+
+            if (attempt < TunnelProbeAttempts)
+            {
+                try
+                {
+                    await Task.Delay(TunnelProbePause, cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+                {
+                    return false; // отключились, пока ждали
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Три попытки по 3 с с паузой 2 с: ≈ 13 с, если туннель не ожил, — всё равно меньше перезапуска на Windows 10.</summary>
+    private const int TunnelProbeAttempts = 3;
+
+    private static readonly TimeSpan TunnelProbePause = TimeSpan.FromSeconds(2);
 
     internal static string? WithoutNoNetworkNote(string? message)
     {
@@ -1496,7 +1570,10 @@ public sealed partial class TropaEngine : IAsyncDisposable
 
         var clashPort = ServerTester.FreePort();
         var clashSecret = SecretStore.NewRandomToken();
-        int? exitProbePort = !effective.General.HideExitRegion ? ServerTester.FreePort() : null;
+        // Вход «через подключение» есть всегда: им же проверяется туннель после смены сети (ADR-078).
+        // Страну выхода по нему узнаём, только если её не скрыли.
+        int? exitProbePort = ServerTester.FreePort();
+        var hostIpv6 = HostHasIpv6Safe();
         // Гибрид (docs/05-config-generation.md, §1): серверы с XHTTP и те, кому выбрано ядро Xray.
         var allProfiles = State.Profiles.Select(p => p.Profile).ToList();
         var (standby, startOnStandby) = ChooseStandby(active, effective);
@@ -1537,7 +1614,7 @@ public sealed partial class TropaEngine : IAsyncDisposable
             XrayAuth = xrayAuth,
             XrayPath = service?.XrayPath ?? CoreProcess.ExecutablePath(_locations, "xray"),
             ExitProbePort = exitProbePort,
-            HostIpv6 = HostHasIpv6Safe(),
+            HostIpv6 = hostIpv6,
             Standby = standby,
             StartOnStandby = startOnStandby,
             FailoverProbes = failoverProbes,
@@ -1599,7 +1676,8 @@ public sealed partial class TropaEngine : IAsyncDisposable
         _ = MeasureUdpAsync(new ClashApi(clashPort, clashSecret), active.Protocol, _trafficCts.Token);
         _ = LearnGamesAsync(new ClashApi(clashPort, clashSecret), _trafficCts.Token);
         StartFailover(new ClashApi(clashPort, clashSecret), active, standby, startOnStandby, effective.Connection.Failover, effective.Connection.TestUrl, failoverProbes, _trafficCts.Token);
-        if (exitProbePort is { } probe)
+        _pathProbe = exitProbePort is { } pathPort ? (pathPort, effective.Connection.TestUrl, hostIpv6) : null;
+        if (exitProbePort is { } probe && !effective.General.HideExitRegion)
             _ = WatchExitRegionAsync(probe, _trafficCts.Token);
     }
 
@@ -1794,6 +1872,8 @@ public sealed partial class TropaEngine : IAsyncDisposable
             _trafficCts.Dispose();
             _trafficCts = null;
         }
+
+        _pathProbe = null;
 
         SetExitRegion(null);
 

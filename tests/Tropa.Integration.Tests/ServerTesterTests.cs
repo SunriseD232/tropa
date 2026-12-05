@@ -409,4 +409,60 @@ public sealed class ServerTesterTests : IAsyncLifetime
                 serverA.Kill();
         }
     }
+
+    /// <summary>
+    /// Смена сети без перезапуска ядра (ADR-078): пока сервер отвечает через служебный вход, туннель считается живым
+    /// и ядро не трогается; сервер умер — проверка не проходит, и Тропа переподключилась бы, как раньше.
+    /// </summary>
+    [Fact]
+    public async Task Tunnel_probe_after_network_change_keeps_core_only_while_server_answers()
+    {
+        if (_server is null)
+            Assert.Skip("Ядра не скачаны");
+        var ct = TestContext.Current.CancellationToken;
+
+        var portA = FreeTcpPort();
+        var cfgA = Path.Combine(_work.FullName, "server-probe.json");
+        await File.WriteAllTextAsync(cfgA, $$"""
+        { "log": { "level": "warn" },
+          "inbounds": [ { "type": "vless", "listen": "127.0.0.1", "listen_port": {{portA}}, "users": [ { "uuid": "{{Uuid}}" } ] } ],
+          "outbounds": [ { "type": "direct" } ] }
+        """, ct);
+        var psi = new ProcessStartInfo(Path.Combine(Cores.CoresDirectory, "sing-box.exe")) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "run", "-c", cfgA })
+            psi.ArgumentList.Add(arg);
+        using var serverA = Process.Start(psi)!;
+        try
+        {
+            await Task.Delay(1000, ct);
+            await using var engine = TropaEngine.Open(
+                new EnginePaths(Path.Combine(_work.FullName, "pr"), Path.Combine(_work.FullName, "pl")), new FakeProxyStore(), Cores);
+            await engine.ImportTextAsync($"vless://{Uuid}@127.0.0.1:{portA}?security=none#A", null, ct);
+            var a = engine.State.Profiles.Single(p => p.Profile.Name == "A").Profile.Id;
+            var s = Settings();
+            // Страна выхода скрыта — служебный вход для проверки туннеля всё равно есть.
+            engine.UpdateSettings(_ => s with
+            {
+                Connection = s.Connection with { SocksPort = FreeTcpPort() },
+                General = s.General with { HideExitRegion = true },
+            });
+            await engine.SetActiveAsync(a, ct);
+            await engine.ConnectAsync(ct);
+            Assert.True(engine.Status.State == ConnectionState.Connected, engine.Status.Message);
+
+            Assert.True(await engine.TunnelSurvivesAsync("network"));
+
+            serverA.Kill();
+            await serverA.WaitForExitAsync(ct);
+            Assert.False(await engine.TunnelSurvivesAsync("network"));
+
+            await engine.DisconnectAsync();
+            Assert.False(await engine.TunnelSurvivesAsync("network"));
+        }
+        finally
+        {
+            if (!serverA.HasExited)
+                serverA.Kill();
+        }
+    }
 }

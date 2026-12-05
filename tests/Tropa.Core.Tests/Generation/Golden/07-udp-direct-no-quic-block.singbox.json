@@ -15,10 +15,43 @@
         "type": "udp",
         "tag": "local",
         "server": "77.88.8.8"
+      },
+      {
+        "type": "https",
+        "tag": "remote-2",
+        "server": "8.8.8.8",
+        "detour": "proxy"
+      },
+      {
+        "type": "tls",
+        "tag": "remote-3",
+        "server": "9.9.9.9",
+        "detour": "proxy"
       }
     ],
-    "rules": [],
-    "final": "remote"
+    "rules": [
+      {
+        "action": "evaluate",
+        "server": "remote",
+        "tag": "remote",
+        "timeout": "4s"
+      },
+      {
+        "match_response": "remote",
+        "action": "respond"
+      },
+      {
+        "action": "evaluate",
+        "server": "remote-2",
+        "tag": "remote-2",
+        "timeout": "3s"
+      },
+      {
+        "match_response": "remote-2",
+        "action": "respond"
+      }
+    ],
+    "final": "remote-3"
   },
   "inbounds": [
     {

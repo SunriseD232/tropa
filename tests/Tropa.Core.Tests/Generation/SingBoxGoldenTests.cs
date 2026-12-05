@@ -53,6 +53,18 @@ public sealed class SingBoxGoldenTests
         // Нет IPv6 у провайдера, IPv6 не заблокирован (ADR-074, ADR-076): DNS только IPv4, а IPv6, что ушёл бы напрямую, — reject.
         ["19-no-host-ipv6-blocked-only"] = () => Input(new AppSettings(), Reality) with { HostIpv6 = false },
 
+        // FakeIP только для заблокированного (ADR-077) с правкой набора: убранный домен — настоящий адрес.
+        ["20-fakeip-blocked-except-ru-edited"] = () => Input(
+            new AppSettings
+            {
+                Routing = new RoutingSettings
+                {
+                    Preset = RoutePreset.ExceptRu,
+                    GeoEdits = [new GeoListEdit { Tag = "geosite-ru-blocked", Removed = [new(GeoEntryKind.Suffix, "unblocked.example.com")] }],
+                },
+            },
+            Reality),
+
         // Hysteria2 активный, Mux включён — у Hysteria2 (QUIC) его быть не должно.
         ["12-hysteria2-no-mux"] = () => Input(
             Defaults with { Dpi = Defaults.Dpi with { Mux = true } }, Hy2, [Ss2022, Hy2]),
@@ -385,6 +397,75 @@ public sealed class SingBoxGoldenTests
         var json = SingBoxConfigBuilder.Build(Input(settings, Reality));
         Assert.DoesNotContain("Discord.exe", json, StringComparison.Ordinal);
         Assert.DoesNotContain("find_process", json, StringComparison.Ordinal);
+    }
+
+    private static List<System.Text.Json.Nodes.JsonObject> DnsRules(AppSettings settings) =>
+        System.Text.Json.Nodes.JsonNode.Parse(SingBoxConfigBuilder.Build(Input(settings, Reality)))!["dns"]!["rules"]!
+            .AsArray().Select(r => r!.AsObject()).ToList();
+
+    // ADR-077 (журнал luwr, 2026-12-01): без FakeIP голос Discord и QUIC шли напрямую при «Только заблокированное».
+    // По умолчанию условные адреса только у заблокированного и ИИ-сервисов, общего правила «всё → fake» нет.
+    [Fact]
+    public void Fakeip_for_blocked_only_by_default()
+    {
+        var rules = DnsRules(new AppSettings());
+        var fake = Assert.Single(rules, r => (string?)r["server"] == "fake");
+        Assert.Equal(1, (int?)fake["rewrite_ttl"]);
+        var sets = fake["rule_set"]!.AsArray().Select(x => (string?)x).ToList();
+        Assert.Equal(["geosite-ru-blocked", "geosite-category-ai-noncn"], sets);
+        // Раньше локального DNS: заблокированный .ru не спрашиваем у провайдера.
+        Assert.True(rules.IndexOf(fake) < rules.FindIndex(r => (string?)r["server"] == "local"));
+    }
+
+    // ADR-078, как в v2rayN: не ответил свой удалённый DNS — запасные через сервер; свой адрес в запасных не повторяется.
+    [Theory]
+    [InlineData("https://1.1.1.1/dns-query", "8.8.8.8,9.9.9.9")]
+    [InlineData("https://8.8.8.8/dns-query", "9.9.9.9")]
+    [InlineData("8.8.8.8", "9.9.9.9")]
+    public void Remote_dns_has_fallbacks_through_server(string remote, string fallbacks)
+    {
+        var s = new AppSettings();
+        var dns = System.Text.Json.Nodes.JsonNode.Parse(SingBoxConfigBuilder.Build(Input(s with { Dns = s.Dns with { RemoteDns = remote } }, Reality)))!["dns"]!;
+        var servers = dns["servers"]!.AsArray().Select(x => x!.AsObject()).Where(x => ((string?)x["tag"])!.StartsWith("remote", StringComparison.Ordinal)).ToList();
+        Assert.All(servers, x => Assert.Equal("proxy", (string?)x["detour"]));
+        Assert.Equal(fallbacks.Split(','), servers.Skip(1).Select(x => (string?)x["server"]));
+        var rules = dns["rules"]!.AsArray().Select(r => r!.AsObject()).ToList();
+        var evaluated = rules.Where(r => (string?)r["action"] == "evaluate").Select(r => (string?)r["server"]).ToList();
+        Assert.Equal(servers.SkipLast(1).Select(x => (string?)x["tag"]), evaluated);
+        Assert.Equal((string?)servers[^1]["tag"], (string?)dns["final"]);
+        // Каждый evaluate — с ответом сразу следом.
+        foreach (var (rule, i) in rules.Select((r, i) => (r, i)).Where(x => (string?)x.r["action"] == "evaluate"))
+            Assert.Equal((string?)rule["tag"], (string?)rules[i + 1]["match_response"]);
+    }
+
+    [Fact]
+    public void Quic_is_sniffed_by_default() =>
+        Assert.Contains("\"quic\"", SingBoxConfigBuilder.Build(Input(new AppSettings(), Reality)), StringComparison.Ordinal);
+
+    [Fact]
+    public void Fakeip_for_all_replaces_blocked_only()
+    {
+        var rules = DnsRules(Defaults);
+        var fake = Assert.Single(rules, r => (string?)r["server"] == "fake");
+        Assert.Null(fake["rule_set"]);
+    }
+
+    [Theory]
+    [InlineData(CaptureMode.SystemProxy, RoutePreset.BlockedOnly, true)]
+    [InlineData(CaptureMode.Tun, RoutePreset.All, true)]
+    [InlineData(CaptureMode.Tun, RoutePreset.BlockedOnly, false)]
+    public void Fakeip_for_blocked_needs_tun_hijack_and_blocked_route(CaptureMode mode, RoutePreset preset, bool hijackOn)
+    {
+        var s = new AppSettings();
+        s = s with
+        {
+            Connection = s.Connection with { Mode = mode },
+            Routing = s.Routing with { Preset = preset },
+            Dns = s.Dns with { DnsHijack = hijackOn },
+        };
+        var json = SingBoxConfigBuilder.Build(Input(s, Reality));
+        Assert.DoesNotContain("\"fakeip\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("cache_file", json, StringComparison.Ordinal);
     }
 
     // Журнал разработчика, 2026-11-23: без блокировки IPv6 yandex.ru получал настоящий IPv6-адрес

@@ -15,11 +15,41 @@
         "type": "udp",
         "tag": "local",
         "server": "77.88.8.8"
+      },
+      {
+        "type": "fakeip",
+        "tag": "fake",
+        "inet4_range": "198.18.0.0/15",
+        "inet6_range": "fc00::/18"
+      },
+      {
+        "type": "https",
+        "tag": "remote-2",
+        "server": "8.8.8.8",
+        "detour": "proxy"
+      },
+      {
+        "type": "tls",
+        "tag": "remote-3",
+        "server": "9.9.9.9",
+        "detour": "proxy"
       }
     ],
     "rules": [
       {
         "rule_set": [
+          "geosite-ru-blocked",
+          "geosite-category-ai-noncn"
+        ],
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "fake",
+        "rewrite_ttl": 1
+      },
+      {
+        "rule_set": [
           "ru-services",
           "geosite-category-gov-ru",
           "geosite-category-bank-ru",
@@ -61,9 +91,29 @@
           "xn--p1ai"
         ],
         "server": "local"
+      },
+      {
+        "action": "evaluate",
+        "server": "remote",
+        "tag": "remote",
+        "timeout": "4s"
+      },
+      {
+        "match_response": "remote",
+        "action": "respond"
+      },
+      {
+        "action": "evaluate",
+        "server": "remote-2",
+        "tag": "remote-2",
+        "timeout": "3s"
+      },
+      {
+        "match_response": "remote-2",
+        "action": "respond"
       }
     ],
-    "final": "remote",
+    "final": "remote-3",
     "strategy": "ipv4_only"
   },
   "inbounds": [
@@ -252,7 +302,8 @@
         "action": "sniff",
         "sniffer": [
           "http",
-          "tls"
+          "tls",
+          "quic"
         ]
       },
       {
@@ -313,6 +364,10 @@
     "clash_api": {
       "external_controller": "127.0.0.1:19090",
       "secret": "test-secret"
+    },
+    "cache_file": {
+      "enabled": true,
+      "store_fakeip": true
     }
   }
 }

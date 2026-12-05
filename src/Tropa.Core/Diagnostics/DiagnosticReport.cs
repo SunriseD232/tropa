@@ -43,7 +43,7 @@ public static class DiagnosticReport
         sb.AppendLine(inv, $"- Режим: {s.Connection.Mode}, стек TUN: {s.Connection.TunStack}, строгий маршрут: {OnOff(s.Connection.StrictRoute)}");
         var routing = Routing.RouteBook.Effective(s);
         sb.AppendLine(inv, $"- Маршрут: {(Routing.RouteBook.ActiveCustom(s) is null ? "встроенный" : "свой")}, основа: {routing.Preset}, QUIC блокируется: {OnOff(s.Routing.BlockQuic)}, UDP через сервер: {OnOff(s.Routing.UdpProxy)}");
-        sb.AppendLine(inv, $"- DNS: удалённый {Host(s.Dns.RemoteDns)}, FakeIP {OnOff(s.Dns.Fakeip)}, перехват {OnOff(s.Dns.DnsHijack)}");
+        sb.AppendLine(inv, $"- DNS: удалённый {Host(s.Dns.RemoteDns)}, FakeIP {(s.Dns.Fakeip ? "для всех" : s.Dns.FakeipBlocked ? "для заблокированного" : "выкл")}, перехват {OnOff(s.Dns.DnsHijack)}");
         sb.AppendLine(inv, $"- Соединение: uTLS {s.Dpi.Utls}, Mux {OnOff(s.Dpi.Mux)}");
         sb.AppendLine(inv, $"- Kill switch: {OnOff(s.General.KillSwitch)}, ядро: {s.Cores.CoreChoice}");
         sb.AppendLine();

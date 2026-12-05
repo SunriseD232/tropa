@@ -70,6 +70,7 @@ public static class Ev
     public const string BlockingChanged = "2.14";
     public const string Failover = "2.15";
     public const string FailoverStuck = "2.16";
+    public const string TunnelSurvived = "2.17";
 
     // 3 — окружение: сеть, другие VPN
     public const string ForeignVpn = "3.1";
@@ -141,6 +142,7 @@ public static class Ev
         (BlockingChanged, "Служба держит/сняла блокировку"),
         (Failover, "Резервный сервер: переход"),
         (FailoverStuck, "Резервный сервер: перейти не на что"),
+        (TunnelSurvived, "Сеть сменилась или сон: туннель жив, без переподключения"),
         (ForeignVpn, "Работает другой VPN или клиент обхода"),
         (NetworkChanged, "Сменилась сеть"),
         (WokeUp, "Компьютер проснулся"),
